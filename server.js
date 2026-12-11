@@ -1263,7 +1263,6 @@ function forceSingleThreadForProxyPanel(config = {}) {
     ...config,
     checkConcurrency: 1,
     checkOrderConcurrency: 1,
-    interactionConcurrency: 1,
     pageConcurrency: 1,
     avatarConcurrency: 1
   };
@@ -3839,7 +3838,6 @@ async function handleApi(req, res) {
       const body = await parseBody(req);
       const config = forceSingleThreadForProxyPanel(await resolveAccountSheetConfig(await readConfig()));
       if (body.concurrency !== undefined) config.interactionConcurrency = clampConcurrency(body.concurrency, config.interactionConcurrency || DEFAULT_CONFIG.interactionConcurrency, 4);
-      if (stateProxyUsesProxyPanel(config)) config.interactionConcurrency = 1;
       const data = await startAutoRetryBatch({
         runtime: toolRuntime,
         module: tuongTacModule,

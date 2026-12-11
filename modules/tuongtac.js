@@ -1,3 +1,4 @@
+import { isProxyPanelStateProxy, proxyPanelWaves } from "./proxypanel.js";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isMarketplaceIneligibleError, assertMarketplaceAccess, isFacebookCaptchaError } from "./facebook_locale.js";
@@ -2539,6 +2540,9 @@ export function createTuongTac({
     let browser = null;
     let page = null;
     let proxyLease = null;
+    let networkTimer;
+    let failedNetworkChecks = 0;
+    let checkingNetwork = false;
     let restoreInteractionManager = () => {};
     let restorePageGotoLocale = () => {};
 
@@ -2576,21 +2580,52 @@ export function createTuongTac({
         return target;
       });
       restorePageGotoLocale = patchPageGotoFacebookLocale(page);
+      const lostNetwork = new Promise((_, reject) => {
+        networkTimer = setInterval(async () => {
+          if (checkingNetwork) return;
+          checkingNetwork = true;
+          let timeout;
+          try {
+            const offline = await Promise.race([
+              page.evaluate(async () => {
+                if (!navigator.onLine || /chrome-error:/.test(location.href)) return true;
+                if (!/(^|\.)facebook\.com$/.test(location.hostname)) return false;
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), 8000);
+                try {
+                  await fetch("/favicon.ico?network_check=" + Date.now(), { cache: "no-store", signal: controller.signal });
+                  return false;
+                } catch { return true; }
+                finally { clearTimeout(timer); }
+              }),
+              new Promise((_, fail) => { timeout = setTimeout(() => fail(new Error("Trình duyệt không phản hồi")), 15000); })
+            ]);
+            failedNetworkChecks = offline ? failedNetworkChecks + 1 : 0;
+            if (failedNetworkChecks >= 2) throw new Error("Mất kết nối mạng/proxy sau hai lần kiểm tra.");
+          } catch (error) {
+            const networkFailure = new Error("Mất kết nối hoặc trình duyệt không phản hồi: " + error.message);
+            interactionManager.stopAllRequested = true;
+            reject(networkFailure);
+          } finally { clearTimeout(timeout); checkingNetwork = false; }
+        }, 10000);
+      });
+      lostNetwork.catch(() => {});
 
-      await runStep(profileId, job, "dang nhap Facebook", async () => {
+
+      await Promise.race([lostNetwork, runStep(profileId, job, "dang nhap Facebook", async () => {
         await dangNhap.ensureFacebookLogin(manager, page, row, profileId, (status) => {
           if (job) job.liveStatus = status;
           log(profileId, "dang nhap Facebook", status);
         });
-      });
+      })]);
 
-      const interactionResult = await runStep(profileId, job, "chay tuong tac", async () =>
+      const interactionResult = await Promise.race([lostNetwork, runStep(profileId, job, "chay tuong tac", async () =>
         runInteractionTasks(interactionManager, page, row, interactionConfig, {
           runtime,
           enableRenewListings: normalizeBool(config.interactionEnableRenewListings, false),
           enableMarkAsSold: normalizeBool(config.interactionEnableMarkAsSold, false)
         }, log)
-      );
+      )]);
 
       const cookieHeader = await interactionManager.buildCurrentFacebookCookieHeader?.(page).catch(() => "") || "";
       await assertMarketplaceAccess(page);
@@ -2634,6 +2669,7 @@ export function createTuongTac({
       await writeSheetWithRetry(sheetSession, profileId, finalUpdate, log);
       return finalUpdate;
     } finally {
+      clearInterval(networkTimer);
       restorePageGotoLocale();
       restoreInteractionManager();
       if (runtime.activeManagers instanceof Map) runtime.activeManagers.delete(profileId);
@@ -2651,7 +2687,7 @@ export function createTuongTac({
     if (!ids.length) throw new Error("Chua chon profile de chay.");
 
     const sheetSession = await createSheetRowSession(config, ids);
-    const concurrency = Math.min(clampToolConcurrency(config.interactionConcurrency, 4), ids.length);
+    const concurrency = Math.min(clampToolConcurrency(config.interactionConcurrency, 4), 4, ids.length);
 
     for (const id of ids) {
       runtime.jobs.set(id, {
@@ -2673,16 +2709,22 @@ export function createTuongTac({
     runtime.currentTool = "tuong tac";
     setImmediate(async () => {
       try {
+        for (const wave of proxyPanelWaves(ids, config, sheetSession.rows)) {
+          if (runtime.stopRequested) break;
+          const waveConfig = isProxyPanelStateProxy(config) ? { ...config, proxyPanelBatch: {} } : config;
+          const roundSize = isProxyPanelStateProxy(config) ? concurrency : wave.length;
+          for (let offset = 0; offset < wave.length && !runtime.stopRequested; offset += roundSize) {
+            const round = wave.slice(offset, offset + roundSize);
         let cursor = 0;
         let activeCount = 0;
         const nextId = () => {
           if (runtime.stopRequested) return "";
-          if (cursor >= ids.length) return "";
-          const id = ids[cursor];
+          if (cursor >= round.length) return "";
+          const id = round[cursor];
           cursor += 1;
           return id;
         };
-        const workers = Array.from({ length: concurrency }, async (_, workerSlot) => {
+        const workers = Array.from({ length: Math.min(concurrency, round.length) }, async (_, workerSlot) => {
           for (;;) {
             const id = nextId();
             if (!id) break;
@@ -2706,16 +2748,18 @@ export function createTuongTac({
               job.liveStatus = `dang bat dau o luong ${workerSlot + 1}/${concurrency}`;
             }
             activeCount += 1;
-            log(id, "worker", `worker ${workerSlot + 1}/${concurrency} start, active=${activeCount}, queue_con_lai=${Math.max(0, ids.length - cursor)}`);
+            log(id, "worker", `worker ${workerSlot + 1}/${concurrency} start, active=${activeCount}, queue_con_lai=${Math.max(0, round.length - cursor)}`);
             try {
-              await runOne(id, row, config, sheetSession, { workerSlot, concurrency });
+              await runOne(id, row, waveConfig, sheetSession, { workerSlot, concurrency });
             } finally {
               activeCount = Math.max(0, activeCount - 1);
-              log(id, "worker", `worker ${workerSlot + 1}/${concurrency} end, active=${activeCount}, queue_con_lai=${Math.max(0, ids.length - cursor)}`);
+              log(id, "worker", `worker ${workerSlot + 1}/${concurrency} end, active=${activeCount}, queue_con_lai=${Math.max(0, round.length - cursor)}`);
             }
           }
         });
         await Promise.all(workers);
+          }
+        }
         await sheetSession.flushAll();
         if (runtime.stopRequested) {
           for (const id of ids) {
