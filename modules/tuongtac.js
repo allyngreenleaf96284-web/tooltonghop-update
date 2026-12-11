@@ -2354,6 +2354,7 @@ async function runRenewListingsFlow(interactionManager, page, row, config, optio
 function mapInteractionError(error) {
   const status = String(error?.status || "").trim().toLowerCase();
   const message = String(error?.message || error || "loi khong ro");
+  if (["cp282", "cp956"].includes(status)) return { status, detail: message };
   if (status === "stopped") return { status: "stopped", detail: "Da dung han theo yeu cau." };
   if (isMarketplaceIneligibleError(error)) return { status: "die cho", detail: message };
   if (isFacebookCaptchaError(error)) return { status: "capcha", detail: message };
@@ -2511,7 +2512,15 @@ export function createTuongTac({
     log(profileId, step, `bat dau: ${step}`);
     const startedAt = Date.now();
     try {
-      const result = await action();
+      let timer;
+      const timeoutMs = step === "chay tuong tac" ? 30 * 60 * 1000 : 180000;
+      let result;
+      try {
+        result = await Promise.race([
+          action(),
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Quá thời gian chờ bước " + step)), timeoutMs); })
+        ]);
+      } finally { clearTimeout(timer); }
       if (runtime.stopRequested) throw buildStoppedError();
       log(profileId, step, `xong: ${step} (${Date.now() - startedAt}ms)`, "success");
       return result;
@@ -2543,6 +2552,34 @@ export function createTuongTac({
     let networkTimer;
     let failedNetworkChecks = 0;
     let checkingNetwork = false;
+    let watchdogTimer;
+    let lastActivity = Date.now();
+    const restorers = [];
+    const activityMethods = ["waitHumanOnPage", "waitPageLoadHumanOnPage", "humanScroll", "pauseIfRequested"];
+    for (const key of activityMethods) {
+      const original = interactionManager[key];
+      if (typeof original !== "function") continue;
+      interactionManager[key] = async function(...args) {
+        lastActivity = Date.now();
+        return original.apply(this, args);
+      };
+      restorers.push(() => { interactionManager[key] = original; });
+    }
+    let closing;
+    const closeProfile = () => closing ||= (async () => {
+      interactionManager.stopAllRequested = true;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        let closeTimer;
+        try {
+          const result = await Promise.race([
+            manager.stopHideMyAccProfile(profileId, { reportFailure: true }),
+            new Promise(resolve => { closeTimer = setTimeout(() => resolve(false), 15000); })
+          ]);
+          if (result !== false && result?.success !== false) return;
+        } catch {} finally { clearTimeout(closeTimer); }
+      }
+      log(profileId, "dong profile", "Không xác nhận được đóng profile sau 3 lần thử.", "error");
+    })();
     let restoreInteractionManager = () => {};
     let restorePageGotoLocale = () => {};
 
@@ -2581,6 +2618,16 @@ export function createTuongTac({
       });
       restorePageGotoLocale = patchPageGotoFacebookLocale(page);
       const lostNetwork = new Promise((_, reject) => {
+        watchdogTimer = setInterval(() => {
+          const currentUrl = page?.url?.() || "";
+          const checkpoint = currentUrl.match(/\/checkpoint\/(\d+)/)?.[1] || "";
+          const terminal = /(?:282|956)$/.test(checkpoint);
+          if (!terminal && Date.now() - lastActivity < 180000) return;
+          const error = Object.assign(new Error(terminal ? "Checkpoint CP" + checkpoint.slice(-3) : "Không có tiến triển trong 180 giây."), { status: terminal ? "cp" + checkpoint.slice(-3) : "timeout" });
+          void closeProfile();
+          reject(error);
+        }, 2000);
+
         networkTimer = setInterval(async () => {
           if (checkingNetwork) return;
           checkingNetwork = true;
@@ -2654,10 +2701,11 @@ export function createTuongTac({
         return { stopped: true };
       }
 
+      await closeProfile();
       const mapped = mapInteractionError(page?.__marketplaceAccess?.error || error);
       const finalUpdate = {
         Tool: "tuong tac",
-        trangThai: ["die cho", "capcha"].includes(mapped.status) ? mapped.status : "loi",
+        trangThai: ["die cho", "capcha", "cp282", "cp956"].includes(mapped.status) ? mapped.status : "loi",
         chiTiet: mapped.detail || "loi tuong tac"
       };
       if (job) {
@@ -2670,13 +2718,16 @@ export function createTuongTac({
       return finalUpdate;
     } finally {
       clearInterval(networkTimer);
+      clearInterval(watchdogTimer);
       restorePageGotoLocale();
       restoreInteractionManager();
+      for (const restore of restorers) restore();
       if (runtime.activeManagers instanceof Map) runtime.activeManagers.delete(profileId);
-      try { if (page && !page.isClosed()) await page.close({ runBeforeUnload: false }); } catch {}
+      await closeProfile();
+      try { if (page && !page.isClosed()) await Promise.race([page.close({ runBeforeUnload: false }), sleep(5000)]); } catch {}
       try { if (browser) await browser.disconnect(); } catch {}
       try { stateProxy?.release?.(proxyLease); } catch {}
-      await manager.stopHideMyAccProfile(profileId).catch(() => {});
+
       if (job) job.finishedAt = new Date().toISOString();
     }
   }
