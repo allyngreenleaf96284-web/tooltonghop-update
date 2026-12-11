@@ -1,8 +1,8 @@
 {
   "name": "Tool Tong Hop Full",
   "channel": "full",
-  "version": "2026.11.17.4",
-  "rawBase": "https://raw.githubusercontent.com/allyngreenleaf96284-web/tooltonghop-update/77d3010b19a2dd12e55c8fd4bbc375e76f94808d",
+  "version": "2026.12.11.1",
+  "rawBase": "https://raw.githubusercontent.com/allyngreenleaf96284-web/tooltonghop-update/657cf03e70971cf58c42686237fc7d94b330d179",
   "createdAt": "2026-09-17T00:00:00.000Z",
   "files": [
     {
@@ -122,8 +122,8 @@
     },
     {
       "path": "modules/tuongtac.js",
-      "sha256": "7a9c2d8a83dc67c2e4c600d32fd162a8f227513e1281d46c7c20ef7ca53f34f6",
-      "size": 143359
+      "sha256": "fa0524125c3cb91547304b47149f863b808cad0126e663fcddadc2d7d2c14133",
+      "size": 145787
     },
     {
       "path": "package.json",
@@ -157,8 +157,8 @@
     },
     {
       "path": "server.js",
-      "sha256": "3b921aae1f0644e783bdf2d54356737e5fc042752ad3e324efc5562726dc2558",
-      "size": 190380
+      "sha256": "3899ebd67a3cb8785a6fcee84221c68b70450c09e1c186d69bf74b66ce8f60ce",
+      "size": 190270
     },
     {
       "path": "modules/login_pause.js",
