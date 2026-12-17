@@ -7,6 +7,7 @@ import { getPasswordValue } from "./dangnhap.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CREATE_PAGE_URL = "https://www.facebook.com/pages/creation/?ref_type=launch_point";
 const PAGE_ACCESS_URL = "https://www.facebook.com/settings/?tab=profile_access&utm_source";
+const PAGE_STEP_TIMEOUT_MS = 60000;
 const STABLE_PAGE_CONCURRENCY = 4;
 const LOCAL_DATA_DIR = path.resolve(__dirname, "../data");
 const PAGE_NAME_FILES = [
@@ -259,7 +260,7 @@ async function fillByLabel(page, labels, value) {
 }
 
 async function typeByLabel(page, labels, value) {
-  const focused = await page.evaluate((labels) => {
+  const focused = await page.waitForFunction((labels) => {
     const normalize = (text) => String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
     const wanted = labels.map(normalize);
     const visible = (element) => {
@@ -282,8 +283,9 @@ async function typeByLabel(page, labels, value) {
     target.scrollIntoView({ block: "center", inline: "center" });
     target.focus();
     return true;
-  }, labels).catch(() => false);
+  }, { timeout: PAGE_STEP_TIMEOUT_MS }, labels).catch(() => null);
   if (!focused) return false;
+  await focused.dispose();
   await page.keyboard.down("Control").catch(() => {});
   await page.keyboard.press("KeyA").catch(() => {});
   await page.keyboard.up("Control").catch(() => {});
@@ -313,15 +315,16 @@ async function clickFirstCategorySuggestion(page, category) {
     return Array.from(document.querySelectorAll("button,[role='button'],li,span,div"))
       .find((node) => text(node) === category.toLowerCase() && isBelowInput(node)
         && !Array.from(node.children).some((child) => text(child) === text(node))) || null;
-  }, { timeout: 8000 }, category).catch(() => null);
+  }, { timeout: PAGE_STEP_TIMEOUT_MS }, category).catch(() => null);
   if (suggestion) {
     try {
       const target = suggestion.asElement();
       const selected = await target.evaluate((node) => node.innerText.trim());
       await target.click();
-      for (let attempt = 0; attempt < 10; attempt += 1) {
+      const deadline = Date.now() + PAGE_STEP_TIMEOUT_MS;
+      while (Date.now() < deadline) {
         if (await createPageButtonEnabled(page)) return selected;
-        await sleep(200);
+        await sleep(400);
       }
     } finally {
       await suggestion.dispose();
@@ -401,10 +404,8 @@ async function hasPageNameError(page) {
   }).catch(() => false);
 }
 
-async function clickByText(page, texts, options = {}) {
-  const exact = options.exact !== false;
-  const clicked = await page.evaluate(({ texts, exact }) => {
-    const wanted = texts.map((text) => String(text || "").trim().toLowerCase()).filter(Boolean);
+async function selectCreator(page) {
+  const handle = await page.waitForFunction(() => {
     const visible = (element) => {
       if (!(element instanceof HTMLElement)) return false;
       const rect = element.getBoundingClientRect();
@@ -415,20 +416,22 @@ async function clickByText(page, texts, options = {}) {
       const ariaDisabled = String(element.getAttribute("aria-disabled") || "").toLowerCase() === "true";
       return ariaDisabled || element.matches?.(":disabled");
     };
-    const nodes = Array.from(document.querySelectorAll("button, [role='button'], label, [role='radio'], a, span, div"))
+    const nodes = Array.from(document.querySelectorAll("button,[role='button'],label,[role='radio'],h2,h3,span,div"))
       .filter((element) => visible(element) && !disabled(element));
     const target = nodes.find((element) => {
-      const text = String(element.innerText || element.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-      if (!text) return false;
-      return wanted.some((item) => exact ? text === item : text.includes(item));
+      const text = String(element.getAttribute("aria-label") || element.innerText || "").trim();
+      return /^creator(?:\s*$|\s*\n\s*best for content creators)/i.test(text);
     });
-    if (!(target instanceof HTMLElement)) return false;
-    target.scrollIntoView({ block: "center", inline: "center" });
-    (target.closest("label,[role='radio'],button,[role='button']") || target).click();
+    if (!target) return null;
+    return target.closest("label,[role='radio'],button,[role='button']") || target;
+  }, { timeout: PAGE_STEP_TIMEOUT_MS }).catch(() => null);
+  if (!handle) return false;
+  try {
+    await handle.asElement().click();
     return true;
-  }, { texts, exact }).catch(() => false);
-  if (clicked) await sleep(Number(options.delayMs || 1500));
-  return clicked;
+  } finally {
+    await handle.dispose();
+  }
 }
 
 async function dismissCreatedToast(page) {
@@ -480,9 +483,10 @@ async function dismissCreatedToast(page) {
   await sleep(500);
 }
 
-async function clickSetupFooterButton(page, labels) {
+async function clickSetupFooterButton(page, labels, timeoutMs = PAGE_STEP_TIMEOUT_MS) {
   const wanted = labels.map((label) => String(label || "").trim().toLowerCase()).filter(Boolean);
-  for (let attempt = 1; attempt <= 5; attempt += 1) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
     await page.evaluate(() => {
       const scrollables = Array.from(document.querySelectorAll("div, main, section, aside"))
         .filter((element) => element instanceof HTMLElement && element.scrollHeight > element.clientHeight + 80);
@@ -525,7 +529,8 @@ async function clickSetupFooterButton(page, labels) {
 }
 
 async function waitForCreatePageReady(page) {
-  for (let attempt = 1; attempt <= 30; attempt += 1) {
+  const deadline = Date.now() + PAGE_STEP_TIMEOUT_MS;
+  while (Date.now() < deadline) {
     const ready = await page.evaluate(() => {
       const body = String(document.body?.innerText || "");
       return /create a page/i.test(body) && /page name/i.test(body) && /category/i.test(body);
@@ -550,7 +555,8 @@ async function readPageSetupScreen(page) {
 }
 
 async function waitAfterCreate(page) {
-  for (let attempt = 1; attempt <= 60; attempt += 1) {
+  const deadline = Date.now() + PAGE_STEP_TIMEOUT_MS;
+  while (Date.now() < deadline) {
     const screen = await readPageSetupScreen(page);
     if (screen) return screen;
     const error = await readPageCreationError(page);
@@ -567,38 +573,43 @@ async function finishCreatorSetup(page, firstScreen) {
     ["invite", ["Skip", "Next"]],
     ["notice", ["Done"]]
   ]);
-  const completed = new Set();
+  const remaining = new Set(actions.keys());
   let screen = firstScreen;
-  for (let attempt = 0; attempt < 90; attempt += 1) {
-    if (screen === "managed") return;
-    if (actions.has(screen) && !completed.has(screen)) {
-      if (screen === "creator" && !await clickByText(page, ["Creator"])) {
-        throw new Error("Page da tao, nhung khong tim thay lua chon Creator.");
-      }
-      if (!await clickSetupFooterButton(page, actions.get(screen))) {
-        throw new Error("Page da tao, nhung khong bam duoc nut o buoc " + screen + ".");
-      }
-      completed.add(screen);
+  while (remaining.delete(screen)) {
+    if (screen === "creator" && !await selectCreator(page)) {
+      throw new Error("Page da tao, nhung sau 60 giay chua thay lua chon Creator.");
     }
-    await sleep(500);
-    screen = await readPageSetupScreen(page);
+    if (!await clickSetupFooterButton(page, actions.get(screen))) {
+      throw new Error("Page da tao, nhung sau 60 giay chua bam duoc nut o buoc " + screen + ".");
+    }
+    const deadline = Date.now() + PAGE_STEP_TIMEOUT_MS;
+    let next = "";
+    while (Date.now() < deadline) {
+      next = await readPageSetupScreen(page);
+      if (next === "managed" || remaining.has(next)) break;
+      await sleep(500);
+    }
+    if (next === "managed") return;
+    if (!remaining.has(next)) {
+      throw new Error("Page da tao, nhung sau 60 giay Facebook chua chuyen tiep tu buoc " + screen + ".");
+    }
+    screen = next;
   }
   throw new Error("Page da tao, nhung chua xac nhan duoc man hinh Manage Page.");
 }
 
 async function finishPageSetup(page) {
   let sawDone = false;
-  for (let attempt = 1; attempt <= 35; attempt += 1) {
+  const deadline = Date.now() + PAGE_STEP_TIMEOUT_MS;
+  while (Date.now() < deadline) {
     await dismissCreatedToast(page);
     await sleep(150);
-    const done = await clickSetupFooterButton(page, ["Done"]);
+    const done = await clickSetupFooterButton(page, ["Done"], 1);
     if (done) {
       sawDone = true;
       break;
     }
-    const skipped = await clickSetupFooterButton(page, ["Skip"]);
-    if (skipped) continue;
-    const next = await clickSetupFooterButton(page, ["Next"]);
+    const next = await clickSetupFooterButton(page, ["Skip", "Next"], 1);
     if (next) continue;
     const state = await page.evaluate(() => {
       const body = String(document.body?.innerText || "").replace(/\s+/g, " ");
@@ -612,7 +623,8 @@ async function finishPageSetup(page) {
     await sleep(600);
   }
   if (sawDone) {
-    for (let attempt = 1; attempt <= 40; attempt += 1) {
+    const deadline = Date.now() + PAGE_STEP_TIMEOUT_MS;
+    while (Date.now() < deadline) {
       const complete = await page.evaluate(() => {
         const body = String(document.body?.innerText || "").replace(/\s+/g, " ");
         return /manage page|professional dashboard|add cover photo|what's on your mind/i.test(body);
@@ -702,11 +714,11 @@ async function sendTaskAccessInvite(page, row, recipient, previousIdentity, shou
       || pageId === previousIdentity.pageId || pageId === accountId || (/^\d+$/.test(row.uid) && accountId !== row.uid)) {
       throw new Error();
     }
-    await page.goto(withFacebookLocale(PAGE_ACCESS_URL), { waitUntil: "domcontentloaded", timeout: 45000 });
+    await page.goto(withFacebookLocale(PAGE_ACCESS_URL), { waitUntil: "domcontentloaded", timeout: PAGE_STEP_TIMEOUT_MS });
 
     const useControl = async (action, use) => {
       stage = action;
-      const handle = await page.waitForFunction(findTaskAccessControl, { timeout: 10000 }, action, recipient);
+      const handle = await page.waitForFunction(findTaskAccessControl, { timeout: PAGE_STEP_TIMEOUT_MS }, action, recipient);
       try {
         const current = await readFacebookIdentity(page);
         if (shouldStop() || current.pageId !== pageId || current.accountId !== accountId) throw new Error();
@@ -904,7 +916,7 @@ export function createTaoPage({
       const previousIdentity = config.pageAccessRecipient ? await readFacebookIdentity(page).catch(() => null) : null;
       const result = await step(profileId, job, "tao Page", async () =>
         runCreatePageFlow(manager, page, row, pageName, category)
-      , { timeoutMs: 360000 });
+      , { timeoutMs: 1200000 });
 
       const nextPageCount = pageCountValue(sheetRow) + 1;
       const finalUpdate = {
@@ -933,7 +945,7 @@ export function createTaoPage({
           const access = await page.browserContext().newPage();
           await access.bringToFront();
           await access.goto(PAGE_ACCESS_URL, {
-            waitUntil: "domcontentloaded", timeout: 45000
+            waitUntil: "domcontentloaded", timeout: PAGE_STEP_TIMEOUT_MS
           }).catch(() => log(profileId, "Page access", "Kiểm tra lại tab quyền truy cập và tải lại nếu cần.", "warn"));
           while (!runtime.stopRequested && !access.isClosed() && browser.isConnected()) {
             await sleep(500);
