@@ -659,15 +659,17 @@ function findTaskAccessControl(action, recipient) {
   const recipientName = recipient.name;
   if (action === "add") {
     if (dialog) return null;
-    const heading = unique(all(document, "h1,h2,h3,h4,[role='heading'],span")
-      .filter((node) => normalize(node.innerText) === "people with task access"
-        && !Array.from(node.children).some((child) => normalize(child.innerText) === "people with task access")));
-    for (let section = heading?.parentElement; section && section !== document.body; section = section.parentElement) {
-      if (/people with facebook access|community managers/i.test(section.innerText)) break;
-      const buttons = named(all(section, controls), "Add new");
-      if (buttons.length) return unique(buttons);
-    }
-    return null;
+    const headings = all(document, "h1,h2,h3,h4,[role='heading'],span,div")
+      .filter((node) => normalize(node.innerText) === "people with task access");
+    const heading = unique(headings.filter((node) => !headings.some((other) => other !== node && node.contains(other))));
+    if (!heading) return null;
+    const bounds = heading.getBoundingClientRect();
+    const center = (bounds.top + bounds.bottom) / 2;
+    const matches = named(all(document, controls), "Add new").filter((node) => {
+      const button = node.getBoundingClientRect();
+      return button.left >= bounds.left && Math.abs((button.top + button.bottom) / 2 - center) <= 20;
+    });
+    return unique(matches.filter((node) => !matches.some((other) => other !== node && node.contains(other))));
   }
   if (action === "sent") {
     return !dialog && all(document, "[role='alert'],[role='status']").some((node) =>
@@ -745,7 +747,11 @@ async function sendTaskAccessInvite(page, row, recipient, previousIdentity, shou
       });
       if (gaveAccess) break;
     }
-    await useControl("password", (element) => element.type(password));
+    await useControl("password", async (element) => {
+      await element.click({ clickCount: 3 });
+      await element.press("Backspace");
+      await element.type(password);
+    });
     await click("confirm");
     await useControl("sent");
     return "";
