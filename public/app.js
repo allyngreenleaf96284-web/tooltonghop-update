@@ -2690,14 +2690,14 @@ function renderPageRows() {
   $("pageVisible").textContent = profiles.length;
   updateSelectionSummary("pageSelectionSummary", "clearPageSelectionBtn", state.selectedPageIds.size);
   const rows = $("pageRows");
-  const pageProfiles=pageProfileTable(profiles,rows,renderPageRows);
+  const visibleProfiles = pageProfileTable(profiles, rows, renderPageRows);
   if (!profiles.length) {
     rows.innerHTML = `<tr><td colspan="9" class="empty">Không có profile phù hợp.</td></tr>`;
     updatePageSelectAllState();
     return;
   }
   rows.innerHTML = "";
-  for (const profile of pageProfiles) {
+  for (const profile of visibleProfiles) {
     const tr = document.createElement("tr");
     const status = String(sheetValue(profile, "trạng thái", "trang thai") || "").trim();
     if (status.toLowerCase() === "loi") tr.classList.add("duplicate-row");
