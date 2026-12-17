@@ -735,7 +735,7 @@ export function createDangNhap({ addRuntimeLog }) {
     return false;
   }
 
-  async function clickIdentityFromAccountMenu(page, { uid = "", name = "", excludeSlug = "" } = {}) {
+  async function clickIdentityFromAccountMenu(page, { uid = "", name = "", excludeSlug = "", preferSecondProfile = false } = {}) {
     const wantedUid = String(uid || "").trim();
     const excludedKey = normalizeIdentityText(excludeSlug).replace(/[^a-z0-9]+/g, "");
     const wantedNames = [...new Set(
@@ -744,7 +744,7 @@ export function createDangNhap({ addRuntimeLog }) {
         .map((item) => normalizeIdentityText(item))
         .filter(Boolean)
     )];
-    const findPoint = async () => page.evaluate(({ wantedUid, wantedNames, excludedKey }) => {
+    const findPoint = async () => page.evaluate(({ wantedUid, wantedNames, excludedKey, preferSecondProfile }) => {
       const normalize = (value) => String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
       const compact = (value) => normalize(value).replace(/[^a-z0-9]+/g, "");
       const dialog = document.querySelector("[role='dialog'][aria-label='Your profile']");
@@ -756,6 +756,21 @@ export function createDangNhap({ addRuntimeLog }) {
           && style.display !== "none" && style.visibility !== "hidden" && style.pointerEvents !== "none";
       };
       const scope = dialog || document;
+      if (preferSecondProfile && dialog) {
+        const controls = [...dialog.querySelectorAll("a,button,[role='button'],[role='menuitem'],[tabindex='0']")].filter(visible);
+        const seeAll = controls.find((node) => normalize(node.innerText) === "see all profiles");
+        if (seeAll) {
+          const limit = seeAll.getBoundingClientRect().top;
+          const profiles = controls.filter((node) => normalize(node.innerText)
+            && node.getBoundingClientRect().bottom <= limit + 2)
+            .filter((node, _, nodes) => !nodes.some((other) => other !== node && node.contains(other)))
+            .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+          if (profiles.length >= 2) {
+            const rect = profiles[1].getBoundingClientRect();
+            return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+          }
+        }
+      }
       const roots = Array.from(scope.querySelectorAll("a[href], [role='button'], [role='listitem'], [tabindex='0'], div"))
         .filter(visible)
         .map((node) => {
@@ -786,7 +801,7 @@ export function createDangNhap({ addRuntimeLog }) {
       const target = byUid || byName || identityFallback;
       if (!target) return null;
       return { x: target.rect.left + Math.min(target.rect.width - 12, Math.max(32, target.rect.width * 0.18)), y: target.rect.top + target.rect.height / 2 };
-    }, { wantedUid, wantedNames, excludedKey }).catch(() => null);
+    }, { wantedUid, wantedNames, excludedKey, preferSecondProfile }).catch(() => null);
 
     let point = await findPoint();
     if (!point) {
@@ -817,7 +832,7 @@ export function createDangNhap({ addRuntimeLog }) {
     return true;
   }
 
-  async function ensureMainFacebookIdentity(manager, page, row, profileId, updateLiveStatus = () => {}) {
+  async function ensureMainFacebookIdentity(manager, page, row, profileId, updateLiveStatus = () => {}, { preferSecondProfile = false } = {}) {
     const uid = mainProfileUid(row, profileId);
     if (!uid) return { ok: false, skipped: true, reason: "khong co uid nick chinh" };
     updateLiveStatus("dang kiem tra dang o nick chinh hay Page");
@@ -836,7 +851,7 @@ export function createDangNhap({ addRuntimeLog }) {
       return { ok: false, switched: false, mainName, beforeUrl: before.url, reason: "khong mo duoc menu tai khoan" };
     }
     const excludeSlug = String(before.pathname || "").split("/").filter(Boolean)[0] || "";
-    const switched = await clickIdentityFromAccountMenu(page, { uid, name: mainName, excludeSlug });
+    const switched = await clickIdentityFromAccountMenu(page, { uid, name: mainName, excludeSlug, preferSecondProfile });
     if (switched) {
       const after = await readProfilePhpContext(manager, page, row).catch((error) => ({ isMainProfile: false, url: "", reason: error?.message || "khong verify duoc" }));
       if (after.isMainProfile) {

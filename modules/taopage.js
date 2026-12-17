@@ -448,7 +448,8 @@ async function dismissCreatedToast(page) {
       return text.includes("was created") || text.includes("now you can add images") || text.includes("you can add images");
     };
     const toasts = Array.from(document.querySelectorAll("[role='alert'], [aria-live], div"))
-      .filter((element) => visible(element) && toastTextMatch(element));
+      .filter((element) => visible(element) && toastTextMatch(element)
+        && element.getBoundingClientRect().width <= 480 && element.getBoundingClientRect().height <= 180);
     for (const toast of toasts) {
       const close = Array.from(toast.querySelectorAll("[aria-label='Close'], [role='button'], button, i, svg"))
         .find((button) => visible(button) && /close|x|dismiss/i.test(String(button.getAttribute("aria-label") || button.innerText || button.textContent || "")));
@@ -457,36 +458,24 @@ async function dismissCreatedToast(page) {
         return true;
       }
       const rect = toast.getBoundingClientRect();
-      const topRight = Array.from(document.elementsFromPoint(rect.right - 26, rect.top + 26))
-        .find((element) => element instanceof HTMLElement && visible(element) && (element.closest("[role='button'], button") || element.getAttribute("aria-label")));
+      const topRight = document.elementsFromPoint(rect.right - 24, rect.top + rect.height / 2)
+        .find((element) => toast.contains(element) && element.closest("[role='button'], button"));
       const clickable = topRight?.closest?.("[role='button'], button") || topRight;
       if (clickable instanceof HTMLElement) {
         clickable.click();
         return true;
       }
     }
-    const closeButtons = Array.from(document.querySelectorAll("[aria-label='Close'], button, [role='button']"))
-      .filter((button) => {
-        if (!visible(button)) return false;
-        const boxText = normalize(button.closest("[role='alert'], [aria-live], div")?.innerText || "");
-        return boxText.includes("was created") || boxText.includes("now you can add images") || boxText.includes("you can add images");
-      });
-    if (closeButtons[0] instanceof HTMLElement) {
-      closeButtons[0].click();
-      return true;
-    }
     return false;
   }).catch(() => false);
-  if (!closed) {
-    await page.keyboard.press("Escape").catch(() => {});
-  }
-  await sleep(500);
+  if (closed) await sleep(350);
 }
 
 async function clickSetupFooterButton(page, labels, timeoutMs = PAGE_STEP_TIMEOUT_MS) {
   const wanted = labels.map((label) => String(label || "").trim().toLowerCase()).filter(Boolean);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    await dismissCreatedToast(page);
     await page.evaluate(() => {
       const scrollables = Array.from(document.querySelectorAll("div, main, section, aside"))
         .filter((element) => element instanceof HTMLElement && element.scrollHeight > element.clientHeight + 80);
@@ -513,8 +502,11 @@ async function clickSetupFooterButton(page, labels, timeoutMs = PAGE_STEP_TIMEOU
         })
         .map((element) => {
           const box = element.getBoundingClientRect();
-          return { x: box.left + box.width / 2, y: box.top + box.height / 2, text: element.innerText || element.textContent || "" };
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          return element.contains(document.elementFromPoint(x, y)) ? { x, y, text: element.innerText || element.textContent || "" } : null;
         })
+        .filter(Boolean)
         .sort((a, b) => wanted.indexOf(a.text.trim().toLowerCase()) - wanted.indexOf(b.text.trim().toLowerCase()) || b.y - a.y);
       return candidates[0] || null;
     }, wanted).catch(() => null);
@@ -674,9 +666,19 @@ function findTaskAccessControl(action, recipient) {
     };
     return findAddButton("people with task access") || findAddButton("people with facebook access");
   }
-  if (action === "sent") {
-    return !dialog && all(document, "[role='alert'],[role='status']").some((node) =>
-      /invitation (?:has been )?sent|successfully invited|access granted/i.test(node.innerText));
+  if (action === "sent" || action === "pending") {
+    const pending = all(document, "span,div").some((node) => {
+      if (normalize(node.innerText) !== normalize(recipientName)) return false;
+      for (let row = node.parentElement; row && row !== document.body; row = row.parentElement) {
+        if (row.closest("[role='dialog']") || row.getBoundingClientRect().height > 125
+          || /people with (?:facebook|task) access|community managers/i.test(row.innerText)) return false;
+        if (/invite expires in|invitation pending|pending invitation/i.test(row.innerText)) return true;
+      }
+      return false;
+    });
+    if (action === "pending") return pending;
+    return !dialog && (pending || all(document, "[role='alert'],[role='status']").some((node) =>
+      /invitation (?:has been )?sent|successfully invited|access granted/i.test(node.innerText)));
   }
   if (!dialog) return null;
   const buttons = all(dialog, controls);
@@ -699,9 +701,10 @@ function findTaskAccessControl(action, recipient) {
     dialogText.includes(`with ${kind} access, ${normalize(recipientName)} can manage`))) {
     const toggles = all(dialog, "[role='switch'],[role='checkbox'],input[type='checkbox']");
     const switches = toggles.filter((node) => !toggles.some((other) => other !== node && node.contains(other)));
-    if (!switches.length || !switches.every(enabled)) return null;
-    const unchecked = switches.find((node) => !node.checked && node.getAttribute("aria-checked") !== "true");
-    return unchecked || unique(named(buttons, "Give Access"));
+    if (!switches.length) return null;
+    const unchecked = switches.filter((node) => !node.checked && node.getAttribute("aria-checked") !== "true"
+      && node.getAttribute("aria-pressed") !== "true");
+    return unchecked.length ? unchecked.find(enabled) : unique(named(buttons, "Give Access"));
   }
   if (dialogText.includes("password") && /task access|facebook access|full control|give access/.test(dialogText)) {
     if (action === "password") return unique(all(dialog, "input[type='password']").filter(enabled));
@@ -748,9 +751,11 @@ async function sendPageAccessInvite(page, row, recipient, previousIdentity, shou
     while (!gaveAccess && Date.now() < permissionDeadline) {
       await useControl("permissions", async (element) => {
         gaveAccess = await element.evaluate((node) => !node.matches("[role='switch'],[role='checkbox'],input[type='checkbox']"));
+        if (gaveAccess) stage = "Give Access";
         await element.click();
         if (!gaveAccess) {
-          const checked = await page.waitForFunction((node) => !node.isConnected || node.checked || node.getAttribute("aria-checked") === "true",
+          const checked = await page.waitForFunction((node) => !node.isConnected || node.checked
+            || node.getAttribute("aria-checked") === "true" || node.getAttribute("aria-pressed") === "true",
             { timeout: Math.max(1, permissionDeadline - Date.now()) }, element);
           await checked.dispose();
         }
@@ -762,6 +767,7 @@ async function sendPageAccessInvite(page, row, recipient, previousIdentity, shou
       await element.press("Backspace");
       await element.type(password);
     });
+    if (await page.evaluate(findTaskAccessControl, "pending", recipient)) return "Đã có lời mời đang chờ cho tài khoản này.";
     await click("confirm");
     await useControl("sent");
     return "";
@@ -937,19 +943,22 @@ export function createTaoPage({
       const nextPageCount = pageCountValue(sheetRow) + 1;
       const finalUpdate = {
         Tool: "đã tạo page",
-        trangThai: "thành công",
+        trangThai: config.pageAccessRecipient ? "đang cấp quyền" : "thành công",
         chiTiet: `đã tạo page thành công: ${result.pageName} (${result.category})`,
         soLuongPage: String(nextPageCount)
       };
       await writeSheet(sheetSession, profileId, finalUpdate);
       let accessStatus = "";
+      let accessWarning = "";
       if (config.pageAccessRecipient && !runtime.stopRequested) {
         if (job) job.liveStatus = "Đang gửi lời mời quyền truy cập Page.";
         const warning = await sendPageAccessInvite(page, row, config.pageAccessRecipient, previousIdentity, () => runtime.stopRequested);
+        accessWarning = warning;
         accessStatus = warning || "Đã gửi lời mời quyền truy cập Page.";
         log(profileId, "Page access", accessStatus, warning ? "warn" : "success");
         finalUpdate.chiTiet += ` | ${accessStatus}`;
-        await writeSheet(sheetSession, profileId, { chiTiet: finalUpdate.chiTiet }).catch(() => {
+        finalUpdate.trangThai = warning ? "chưa xác nhận cấp quyền" : "thành công";
+        await writeSheet(sheetSession, profileId, { chiTiet: finalUpdate.chiTiet, trangThai: finalUpdate.trangThai }).catch(() => {
           log(profileId, "Page access", "Chưa ghi được trạng thái lời mời vào Sheet. Xem kết quả trong nhật ký.", "warn");
         });
       }
@@ -958,7 +967,7 @@ export function createTaoPage({
           const identity = await dangNhap.ensureMainFacebookIdentity(manager, page, row, profileId, (status) => {
             if (job) job.liveStatus = status;
             log(profileId, "chuyen ve nick chinh sau tao Page", status);
-          });
+          }, { preferSecondProfile: true });
           if (!identity.ok && !identity.skipped) {
             throw new Error(`Da tao Page nhung khong chuyen ve duoc nick chinh: ${identity.beforeUrl || identity.reason || ""}`);
           }
@@ -966,11 +975,12 @@ export function createTaoPage({
       }, { timeoutMs: 120000 }).catch(() => log(profileId, "nick chinh", "Da tao Page, can kiem tra lai nick chinh.", "warn"));
 
       if (job) {
-        job.status = "success";
+        job.status = accessWarning ? "error" : "success";
         job.liveStatus = accessStatus ? `Đã tạo Page. ${accessStatus}` : "tao page thanh cong";
         job.result = finalUpdate;
       }
-      log(profileId, "ket thuc", `tao page thanh cong: ${result.pageName}`, "success");
+      log(profileId, "ket thuc", accessWarning ? `Đã tạo Page ${result.pageName}. ${accessWarning}`
+        : `tao page thanh cong: ${result.pageName}`, accessWarning ? "warn" : "success");
       return finalUpdate;
     } catch (error) {
       if (String(error?.status || "").toLowerCase() === "stopped") {
