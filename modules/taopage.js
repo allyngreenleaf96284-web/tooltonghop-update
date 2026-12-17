@@ -294,133 +294,49 @@ async function typeByLabel(page, labels, value) {
 }
 
 async function clickFirstCategorySuggestion(page, category) {
-  async function createPageEnabled() {
-    return page.evaluate(() => {
-      const visible = (element) => {
-        if (!(element instanceof HTMLElement)) return false;
-        const rect = element.getBoundingClientRect();
-        const style = window.getComputedStyle(element);
-        return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
-      };
-      const button = Array.from(document.querySelectorAll("button, [role='button']")).find((element) => {
-        const text = String(element.innerText || element.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-        return visible(element) && text === "create page";
-      });
-      if (!(button instanceof HTMLElement)) return false;
-      const ariaDisabled = String(button.getAttribute("aria-disabled") || "").toLowerCase() === "true";
-      return !ariaDisabled && !button.matches?.(":disabled");
-    }).catch(() => false);
-  }
-
-  async function clickSuggestionByMouse() {
-    const rect = await page.evaluate((category) => {
-      const normalize = (text) => String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
-      const wanted = normalize(category);
-      const visible = (element) => {
-        if (!(element instanceof HTMLElement)) return false;
-        const rect = element.getBoundingClientRect();
-        const style = window.getComputedStyle(element);
-        return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
-      };
-      const nodes = Array.from(document.querySelectorAll("[role='option'], [role='listbox'] [role='button'], div[role='button'], li, span, div"))
-        .filter((element) => visible(element));
-      const option = nodes.find((element) => {
-        const text = normalize(element.innerText || element.textContent || "");
-        return text === wanted || text.includes(wanted);
-      }) || nodes.find((element) => {
-        const text = normalize(element.innerText || element.textContent || "");
-        return /digital creator|gaming video creator|reel creator|video creator|public figure/i.test(text);
-      });
-      if (!(option instanceof HTMLElement)) return null;
-      const row = option.closest("[role='option'], [role='button'], li, div") || option;
-      row.scrollIntoView({ block: "center", inline: "center" });
-      const box = row.getBoundingClientRect();
-      return {
-        x: box.left + Math.min(Math.max(20, box.width / 2), box.width - 10),
-        y: box.top + Math.min(Math.max(10, box.height / 2), box.height - 6),
-        width: box.width,
-        height: box.height,
-        text: row.innerText || row.textContent || ""
-      };
-    }, category).catch(() => false);
-    if (!rect || !Number.isFinite(rect.x) || !Number.isFinite(rect.y)) return false;
-    await page.mouse.click(rect.x, rect.y, { delay: 80 }).catch(() => {});
-    await sleep(1000);
-    return createPageEnabled();
-  }
-
-  async function keyboardPick(keys) {
-    for (const key of keys) {
-      await page.keyboard.press(key).catch(() => {});
-      await sleep(250);
+  const suggestion = await page.waitForFunction((category) => {
+    const input = document.activeElement;
+    if (!input?.matches("input,[role='combobox']")) return null;
+    const box = input.closest("label")?.getBoundingClientRect() || input.getBoundingClientRect();
+    const text = (node) => String(node.innerText || "").trim().toLowerCase();
+    const visible = (node) => node.getClientRects().length && getComputedStyle(node).visibility === "visible";
+    const isBelowInput = (node) => {
+      const row = node.getBoundingClientRect();
+      return visible(node) && row.top >= box.bottom - 2 && row.top <= box.bottom + 350
+        && row.left >= box.left - 24 && row.right <= box.right + 32;
+    };
+    const listId = input.getAttribute("aria-controls") || input.getAttribute("aria-owns");
+    const list = listId && document.getElementById(listId);
+    const options = Array.from((list || document).querySelectorAll("[role='option'],[role='listbox'] [role='button']"))
+      .filter((node) => text(node) && !node.matches("[aria-disabled='true'],:disabled") && isBelowInput(node));
+    if (options.length) return options.find((node) => text(node) === category.toLowerCase()) || options[0];
+    return Array.from(document.querySelectorAll("button,[role='button'],li,span,div"))
+      .find((node) => text(node) === category.toLowerCase() && isBelowInput(node)
+        && !Array.from(node.children).some((child) => text(child) === text(node))) || null;
+  }, { timeout: 8000 }, category).catch(() => null);
+  if (suggestion) {
+    try {
+      const target = suggestion.asElement();
+      const selected = await target.evaluate((node) => node.innerText.trim());
+      await target.click();
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        if (await createPageButtonEnabled(page)) return selected;
+        await sleep(200);
+      }
+    } finally {
+      await suggestion.dispose();
     }
-    await sleep(900);
-    return createPageEnabled();
   }
-
-  for (let attempt = 1; attempt <= 5; attempt += 1) {
-    if (await clickSuggestionByMouse()) return true;
-    if (await keyboardPick(["ArrowDown", "Enter"])) return true;
-    if (await createPageEnabled()) {
-      await sleep(1200);
-      return true;
-    }
-    await sleep(800);
-  }
-  return false;
+  // Some category pickers expose only keyboard navigation.
+  if (!await typeByLabel(page, ["Search category", "Category"], category)) return "";
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await sleep(700);
+  return await createPageButtonEnabled(page) ? category : "";
 }
 
 async function clickCreatePageButton(page) {
-  for (let attempt = 1; attempt <= 20; attempt += 1) {
-    const alreadyMoved = await page.evaluate(() => {
-      const body = String(document.body?.innerText || "").replace(/\s+/g, " ");
-      return /finish setting up your page|step \d+ of \d+|success!\s*you'?ve created|manage page|professional dashboard/i.test(body);
-    }).catch(() => false);
-    if (alreadyMoved) return true;
-
-    const rect = await page.evaluate(() => {
-      const visible = (element) => {
-        if (!(element instanceof HTMLElement)) return false;
-        const box = element.getBoundingClientRect();
-        const style = window.getComputedStyle(element);
-        return box.width > 0 && box.height > 0 && style.display !== "none" && style.visibility !== "hidden";
-      };
-      const disabled = (element) => {
-        const ariaDisabled = String(element.getAttribute("aria-disabled") || "").toLowerCase() === "true";
-        return ariaDisabled || element.matches?.(":disabled");
-      };
-      const candidates = Array.from(document.querySelectorAll("button, [role='button']"))
-        .filter((element) => {
-          const text = String(element.innerText || element.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-          return visible(element) && !disabled(element) && text === "create page";
-        })
-        .map((element) => {
-          const box = element.getBoundingClientRect();
-          return {
-            x: box.left + box.width / 2,
-            y: box.top + box.height / 2,
-            width: box.width,
-            height: box.height,
-            tag: element.tagName,
-            role: element.getAttribute("role") || "",
-            text: element.innerText || element.textContent || ""
-          };
-        })
-        .sort((a, b) => b.y - a.y);
-      return candidates[0] || null;
-    }).catch(() => null);
-    if (rect && Number.isFinite(rect.x) && Number.isFinite(rect.y)) {
-      await page.mouse.click(rect.x, rect.y, { delay: 100 }).catch(() => {});
-      await sleep(2500);
-      const moved = await page.evaluate(() => {
-        const body = String(document.body?.innerText || "").replace(/\s+/g, " ");
-        return /finish setting up your page|step \d+ of \d+|success!\s*you'?ve created|manage page|professional dashboard/i.test(body);
-      }).catch(() => false);
-      if (moved) return true;
-    }
-    await sleep(1000);
-  }
-  return false;
+  return clickSetupFooterButton(page, ["Create a Page", "Create Page"]);
 }
 
 async function readPageCreationError(page) {
@@ -437,8 +353,8 @@ async function readPageCreationError(page) {
       .filter((element) => visible(element))
       .map((element) => textOf(element))
       .filter(Boolean);
-    const error = containers.find((text) =>
-      /suspicious activity|sms verification|before creating a new page|couldn't create|could not create|try again later|something went wrong|request not completed|temporar/i.test(text)
+    const error = containers.sort((a, b) => a.length - b.length).find((text) =>
+      /attempted to create too many pages|cannot create page|suspicious activity|sms verification|before creating a new page|couldn't create|could not create|try again later|something went wrong|request not completed|temporar/i.test(text)
     );
     if (error) return error;
     const body = textOf(document.body);
@@ -451,41 +367,6 @@ async function readPageCreationError(page) {
   return String(message || "").trim();
 }
 
-async function closePageCreationErrorToast(page) {
-  await page.evaluate(() => {
-    const normalize = (text) => String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
-    const visible = (element) => {
-      if (!(element instanceof HTMLElement)) return false;
-      const rect = element.getBoundingClientRect();
-      const style = window.getComputedStyle(element);
-      return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
-    };
-    const toasts = Array.from(document.querySelectorAll("[role='alert'], [aria-live], div"))
-      .filter((element) => {
-        const text = normalize(element.innerText || element.textContent || "");
-        return visible(element) && /suspicious activity|sms verification|creating a new page|something went wrong|try again later|request not completed/.test(text);
-      });
-    for (const toast of toasts) {
-      const close = Array.from(toast.querySelectorAll("[aria-label='Close'], [role='button'], button"))
-        .find((button) => visible(button));
-      if (close instanceof HTMLElement) {
-        close.click();
-        return true;
-      }
-      const rect = toast.getBoundingClientRect();
-      const clickable = Array.from(document.elementsFromPoint(rect.right - 26, rect.top + 26))
-        .map((element) => element instanceof HTMLElement ? (element.closest("[role='button'], button") || element) : null)
-        .find((element) => element instanceof HTMLElement && visible(element));
-      if (clickable instanceof HTMLElement) {
-        clickable.click();
-        return true;
-      }
-    }
-    return false;
-  }).catch(() => false);
-  await sleep(600);
-}
-
 async function createPageButtonEnabled(page) {
   return page.evaluate(() => {
     const visible = (element) => {
@@ -496,7 +377,7 @@ async function createPageButtonEnabled(page) {
     };
     const button = Array.from(document.querySelectorAll("button, [role='button']")).find((element) => {
       const text = String(element.innerText || element.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-      return visible(element) && text === "create page";
+      return visible(element) && /^create (?:a )?page$/i.test(text);
     });
     if (!(button instanceof HTMLElement)) return false;
     const ariaDisabled = String(button.getAttribute("aria-disabled") || "").toLowerCase() === "true";
@@ -534,7 +415,7 @@ async function clickByText(page, texts, options = {}) {
       const ariaDisabled = String(element.getAttribute("aria-disabled") || "").toLowerCase() === "true";
       return ariaDisabled || element.matches?.(":disabled");
     };
-    const nodes = Array.from(document.querySelectorAll("button, [role='button'], a, span, div"))
+    const nodes = Array.from(document.querySelectorAll("button, [role='button'], label, [role='radio'], a, span, div"))
       .filter((element) => visible(element) && !disabled(element));
     const target = nodes.find((element) => {
       const text = String(element.innerText || element.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -543,7 +424,7 @@ async function clickByText(page, texts, options = {}) {
     });
     if (!(target instanceof HTMLElement)) return false;
     target.scrollIntoView({ block: "center", inline: "center" });
-    target.click();
+    (target.closest("label,[role='radio'],button,[role='button']") || target).click();
     return true;
   }, { texts, exact }).catch(() => false);
   if (clicked) await sleep(Number(options.delayMs || 1500));
@@ -630,7 +511,7 @@ async function clickSetupFooterButton(page, labels) {
           const box = element.getBoundingClientRect();
           return { x: box.left + box.width / 2, y: box.top + box.height / 2, text: element.innerText || element.textContent || "" };
         })
-        .sort((a, b) => b.y - a.y);
+        .sort((a, b) => wanted.indexOf(a.text.trim().toLowerCase()) - wanted.indexOf(b.text.trim().toLowerCase()) || b.y - a.y);
       return candidates[0] || null;
     }, wanted).catch(() => null);
     if (rect && Number.isFinite(rect.x) && Number.isFinite(rect.y)) {
@@ -655,21 +536,54 @@ async function waitForCreatePageReady(page) {
   throw new Error("Khong thay giao dien Create a Page.");
 }
 
+async function readPageSetupScreen(page) {
+  return page.evaluate(() => {
+    const body = String(document.body?.innerText || "").replace(/\s+/g, " ");
+    if (/choose page type|your page is created!\s*choose your page type/i.test(body)) return "creator";
+    if (!location.pathname.startsWith("/pages/creation") && /manage page|creator dashboard|professional dashboard|add cover photo/i.test(body)) return "managed";
+    if (/step 1 of 3\s+page details/i.test(body)) return "details";
+    if (/step 2 of 3\s+invite friends/i.test(body)) return "invite";
+    if (/step 3 of 3\s+notice/i.test(body)) return "notice";
+    if (/finish setting up your page|step \d+ of \d+|success!\s*you'?ve created/i.test(body)) return "legacy";
+    return "";
+  }).catch(() => "");
+}
+
 async function waitAfterCreate(page) {
-  for (let attempt = 1; attempt <= 90; attempt += 1) {
-    const state = await page.evaluate(() => {
-      const body = String(document.body?.innerText || "").replace(/\s+/g, " ");
-      return {
-        setup: /finish setting up your page|step \d+ of \d+|success!\s*you'?ve created/i.test(body),
-        manage: /manage page|professional dashboard|add cover photo|what's on your mind/i.test(body),
-        failed: /couldn't create|try again later|something went wrong/i.test(body)
-      };
-    }).catch(() => ({}));
-    if (state.failed) throw new Error("Facebook bao loi khi tao Page.");
-    if (state.setup || state.manage) return state;
-    await sleep(1000);
+  for (let attempt = 1; attempt <= 60; attempt += 1) {
+    const screen = await readPageSetupScreen(page);
+    if (screen) return screen;
+    const error = await readPageCreationError(page);
+    if (error) throw new Error(error);
+    await sleep(500);
   }
-  throw new Error("Create Page load qua lau, chua sang buoc setup.");
+  throw new Error("Chua xac nhan duoc ket qua sau khi bam Create a Page. Kiem tra Facebook truoc khi chay lai.");
+}
+
+async function finishCreatorSetup(page, firstScreen) {
+  const actions = new Map([
+    ["creator", ["Next"]],
+    ["details", ["Next"]],
+    ["invite", ["Skip", "Next"]],
+    ["notice", ["Done"]]
+  ]);
+  const completed = new Set();
+  let screen = firstScreen;
+  for (let attempt = 0; attempt < 90; attempt += 1) {
+    if (screen === "managed") return;
+    if (actions.has(screen) && !completed.has(screen)) {
+      if (screen === "creator" && !await clickByText(page, ["Creator"])) {
+        throw new Error("Page da tao, nhung khong tim thay lua chon Creator.");
+      }
+      if (!await clickSetupFooterButton(page, actions.get(screen))) {
+        throw new Error("Page da tao, nhung khong bam duoc nut o buoc " + screen + ".");
+      }
+      completed.add(screen);
+    }
+    await sleep(500);
+    screen = await readPageSetupScreen(page);
+  }
+  throw new Error("Page da tao, nhung chua xac nhan duoc man hinh Manage Page.");
 }
 
 async function finishPageSetup(page) {
@@ -756,7 +670,9 @@ function findTaskAccessControl(action, recipient) {
   if (action === "recipient" && dialogText.includes("who should have task access")) {
     const search = unique(all(dialog, "input:not([type='hidden']):not([type='password'])"));
     if (search?.value.trim() !== recipient.uid) return null;
-    const match = unique(named(buttons, recipientName));
+    const results = buttons.filter((node) => enabled(node) && normalize(node.innerText)
+      && node.getBoundingClientRect().top >= search.getBoundingClientRect().bottom);
+    const match = unique(results.filter((node) => !results.some((other) => other !== node && node.contains(other))));
     const href = match?.closest("a[href]")?.href;
     const matchId = href && new URL(href).searchParams.get("id");
     return !matchId || matchId === recipient.uid ? match : null;
@@ -803,7 +719,12 @@ async function sendTaskAccessInvite(page, row, recipient, previousIdentity, shou
     await click("add");
     await click("next");
     await useControl("search", (element) => element.type(recipient.uid));
-    await click("recipient");
+    let recipientName = "";
+    await useControl("recipient", async (element) => {
+      recipientName = await element.evaluate((node) => node.innerText.replace(/\s+/g, " ").trim());
+      await element.click();
+    });
+    recipient = { ...recipient, name: recipientName };
     for (let attempt = 0; attempt <= 5; attempt += 1) {
       let gaveAccess = false;
       await useControl("permissions", async (element) => {
@@ -832,41 +753,25 @@ async function runCreatePageFlow(manager, page, row, pageName, category) {
   let filledName = await typeByLabel(page, ["Page name (required)", "Page name"], activePageName);
   if (!filledName) throw new Error("Khong dien duoc Page name.");
 
-  const typedCategory = await typeByLabel(page, ["Category (required)", "Category"], category);
+  const typedCategory = await typeByLabel(page, ["Search category", "Category (required)", "Category"], category);
   if (!typedCategory) throw new Error("Khong dien duoc Category.");
   const pickedCategory = await clickFirstCategorySuggestion(page, category);
   if (!pickedCategory) throw new Error("Khong chon duoc goi y Category dau tien.");
 
-  let lastCreateError = "";
-  let created = false;
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    if (await hasPageNameError(page) || !(await createPageButtonEnabled(page))) {
-      const replacementName = randomDifferentItem(pageNames, activePageName);
-      if (replacementName && replacementName !== activePageName) {
-        activePageName = replacementName;
-        filledName = await typeByLabel(page, ["Page name (required)", "Page name"], activePageName);
-        if (!filledName) throw new Error("Khong dien lai duoc Page name.");
-        await sleep(1200);
-      }
+  if (await hasPageNameError(page) || !(await createPageButtonEnabled(page))) {
+    const replacementName = randomDifferentItem(pageNames, activePageName);
+    if (replacementName && replacementName !== activePageName) {
+      activePageName = replacementName;
+      filledName = await typeByLabel(page, ["Page name (required)", "Page name"], activePageName);
+      if (!filledName) throw new Error("Khong dien lai duoc Page name.");
     }
-    const clickedCreatePage = await clickCreatePageButton(page);
-    if (clickedCreatePage) {
-      created = true;
-      break;
-    }
-    lastCreateError = await readPageCreationError(page);
-    if (lastCreateError) {
-      await closePageCreationErrorToast(page);
-    }
-    await sleep(1500);
   }
-  if (!created) {
-    const detail = lastCreateError || await readPageCreationError(page) || "Bam Create Page 3 lan nhung khong qua duoc buoc tao page.";
-    throw new Error(detail);
-  }
-  await waitAfterCreate(page);
-  await finishPageSetup(page);
-  return { pageName: activePageName, category };
+  if (!await clickCreatePageButton(page)) throw new Error("Khong bam duoc Create a Page.");
+  const screen = await waitAfterCreate(page);
+  if (screen === "legacy") await finishPageSetup(page);
+  else if (screen !== "managed") await finishCreatorSetup(page, screen);
+  return { pageName: activePageName, category: pickedCategory };
+
 }
 
 export function createTaoPage({

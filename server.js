@@ -3867,15 +3867,14 @@ async function handleApi(req, res) {
     if (req.method === "POST" && url.pathname === "/api/tools/tao-page") {
       const body = await parseBody(req);
       const accessUid = String(body.accessUid ?? "").trim();
-      const accessName = String(body.accessName ?? "").trim();
-      if ((accessUid || accessName) && (!/^\d{5,25}$/.test(accessUid) || !accessName || accessName.length > 150)) {
-        return jsonResponse(res, 400, { ok: false, error: "Cần UID hợp lệ và tên Facebook của người nhận quyền tác vụ." });
+      if (accessUid && !/^\d{5,25}$/.test(accessUid)) {
+        return jsonResponse(res, 400, { ok: false, error: "Cần UID Facebook hợp lệ của người nhận quyền tác vụ." });
       }
       const config = forceSingleThreadForProxyPanel(await resolveAccountSheetConfig(await readConfig()));
       if (body.concurrency !== undefined) config.pageConcurrency = clampConcurrency(body.concurrency, config.pageConcurrency || DEFAULT_CONFIG.pageConcurrency, 4);
       if (stateProxyUsesProxyPanel(config)) config.pageConcurrency = 1;
       config.pageManualAccess = body.manualAccess === true;
-      config.pageAccessRecipient = accessUid ? { uid: accessUid, name: accessName } : null;
+      config.pageAccessRecipient = !config.pageManualAccess && accessUid ? { uid: accessUid } : null;
       const data = await startAutoRetryBatch({
         runtime: toolRuntime,
         module: taoPageModule,
