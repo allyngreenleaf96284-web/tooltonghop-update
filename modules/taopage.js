@@ -8,6 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CREATE_PAGE_URL = "https://www.facebook.com/pages/creation/?ref_type=launch_point";
 const PAGE_ACCESS_URL = "https://www.facebook.com/settings/?tab=profile_access&utm_source";
 const PAGE_STEP_TIMEOUT_MS = 60000;
+const PAGE_ACCESS_SETTLE_MS = 1000;
 const STABLE_PAGE_CONCURRENCY = 4;
 const LOCAL_DATA_DIR = path.resolve(__dirname, "../data");
 const PAGE_NAME_FILES = [
@@ -740,6 +741,7 @@ async function sendPageAccessInvite(page, row, recipient, previousIdentity, shou
       throw new Error();
     }
     await page.goto(withFacebookLocale(PAGE_ACCESS_URL), { waitUntil: "domcontentloaded", timeout: PAGE_STEP_TIMEOUT_MS });
+    await sleep(PAGE_ACCESS_SETTLE_MS);
 
     const useControl = async (action, use) => {
       stage = action;
@@ -751,11 +753,18 @@ async function sendPageAccessInvite(page, row, recipient, previousIdentity, shou
       } finally {
         await handle.dispose().catch(() => {});
       }
+      if (use) await sleep(PAGE_ACCESS_SETTLE_MS);
     };
     const click = (action) => useControl(action, (element) => element.click());
     await click("add");
     await click("next");
-    await useControl("search", (element) => element.type(recipient.uid));
+    await useControl("search", async (element) => {
+      await element.focus();
+      await element.evaluate((input) => input.select());
+      await page.keyboard.sendCharacter(recipient.uid);
+      const entered = await element.evaluate((input) => input.value.trim());
+      if (entered !== recipient.uid) throw new Error();
+    });
     let recipientName = "";
     await useControl("recipient", async (element) => {
       recipientName = await element.evaluate((node) => node.innerText.replace(/\s+/g, " ").trim());
