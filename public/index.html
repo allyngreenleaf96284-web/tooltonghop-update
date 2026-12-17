@@ -1911,6 +1911,17 @@
                 <span>Lưu cấu hình tạo page</span>
               </button>
             </div>
+            <div class="tool-config-grid">
+              <label>UID người nhận quyền tác vụ
+                <input id="pageAccessUid" type="text" inputmode="numeric" placeholder="Nhập UID Facebook" />
+              </label>
+              <button id="copyPageAccessUid" type="button">Sao chép UID</button>
+              <a href="https://www.facebook.com/settings/?tab=profile_access" target="_blank" rel="noopener noreferrer">Mở Page access trong trình duyệt này</a>
+            </div>
+            <label><input type="checkbox" id="pageManualAccess" /> Sau khi tạo Page, mở Page access để cấp quyền thủ công. Đóng tab Page access để tiếp tục.</label>
+            <label>Tên Facebook của người nhận <input id="pageAccessName" type="text" maxlength="150" placeholder="Bỏ trống cả hai ô nếu không tự động cấp quyền" /></label>
+            <small>Kiểm tra đúng Page và người nhận trước khi xác nhận quyền trên Facebook.</small>
+            <output id="pageAccessFeedback" aria-live="polite"></output>
           </section>
 
           <section class="stats">

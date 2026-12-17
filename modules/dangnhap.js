@@ -456,7 +456,7 @@ function getAccountValue(row) {
   return String(row?.uid || getRawField(row?.raw, ["tai khoan", "uid", "username", "email"]) || "").trim();
 }
 
-function getPasswordValue(row) {
+export function getPasswordValue(row) {
   return getRawField(row?.raw, ["mat khau", "password", "pass"]);
 }
 

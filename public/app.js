@@ -2740,13 +2740,20 @@ async function startCreatePage(profileIds) {
     return;
   }
   try {
+    const accessUid = $("pageAccessUid").value.trim();
+    const accessName = $("pageAccessName").value.trim();
+    const manualAccess = $("pageManualAccess")?.checked === true;
+    const autoAccess = Boolean(accessName || (accessUid && !manualAccess));
+    if (autoAccess && (!/^\d{5,25}$/.test(accessUid) || !accessName)) {
+      throw new Error("Nhập UID hợp lệ và tên Facebook của người nhận để tự động cấp quyền tác vụ.");
+    }
     $("runPageSelectedBtn").disabled = true;
     $("runPageTodoBtn").disabled = true;
     await saveConfig();
     const concurrency = Math.max(1, Math.min(4, Number($("pageConcurrency")?.value || 4)));
     const { data } = await api("/api/tools/tao-page", {
       method: "POST",
-      body: JSON.stringify({ profileIds, concurrency })
+      body: JSON.stringify({ profileIds, concurrency, accessUid: autoAccess ? accessUid : "", accessName, manualAccess })
     });
     primeToolProgress(profileIds, "bắt đầu: tạo page", "pages");
     $("pageStatusText").textContent = `Đã bắt đầu tạo page ${data.started} profile với ${data.concurrency || 1} luồng.`;
@@ -3751,6 +3758,31 @@ if ($("savePost4VConfig")) $("savePost4VConfig").addEventListener("click", () =>
 }));
 if ($("saveInteractionConfig")) $("saveInteractionConfig").addEventListener("click", saveConfig);
 if ($("savePageConfig")) $("savePageConfig").addEventListener("click", saveConfig);
+if ($("pageAccessUid")) {
+  const recipient = $("pageAccessUid");
+  const feedback = $("pageAccessFeedback");
+  recipient.value = localStorage.getItem("pageAccessUid") || "";
+  recipient.addEventListener("input", () => {
+    const uid = recipient.value.trim();
+    feedback.textContent = "";
+    if (/^\d+$/.test(uid)) localStorage.setItem("pageAccessUid", uid);
+    else localStorage.removeItem("pageAccessUid");
+  });
+  $("copyPageAccessUid").addEventListener("click", async () => {
+    const uid = recipient.value.trim();
+    if (!/^\d+$/.test(uid)) {
+      feedback.textContent = "Nhập UID chỉ gồm chữ số.";
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(uid);
+      feedback.textContent = "Đã sao chép UID.";
+    } catch {
+      recipient.select();
+      feedback.textContent = "Nhấn Ctrl+C để sao chép UID.";
+    }
+  });
+}
 if ($("saveAvatarConfig")) $("saveAvatarConfig").addEventListener("click", saveConfig);
 if ($("saveProxyConfig")) $("saveProxyConfig").addEventListener("click", saveConfig);
 if ($("stateProxyEnabled")) $("stateProxyEnabled").addEventListener("change", () => saveStateProxyConfig().catch((error) => setStatus(error.message, true)));

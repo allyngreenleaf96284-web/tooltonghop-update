@@ -2,18 +2,17 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { withFacebookLocale, isFacebookCaptchaError } from "./facebook_locale.js";
+import { getPasswordValue } from "./dangnhap.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CREATE_PAGE_URL = "https://www.facebook.com/pages/creation/?ref_type=launch_point";
+const PAGE_ACCESS_URL = "https://www.facebook.com/settings/?tab=profile_access&utm_source";
 const STABLE_PAGE_CONCURRENCY = 4;
-const REQUESTED_DATA_DIR = "D:\\tổng hợp tool\\tooltonghop\\data";
 const LOCAL_DATA_DIR = path.resolve(__dirname, "../data");
 const PAGE_NAME_FILES = [
-  path.join(REQUESTED_DATA_DIR, "page_names.txt"),
   path.join(LOCAL_DATA_DIR, "page_names.txt")
 ];
 const PAGE_CATEGORY_FILES = [
-  path.join(REQUESTED_DATA_DIR, "page_categories.txt"),
   path.join(LOCAL_DATA_DIR, "page_categories.txt")
 ];
 
@@ -711,6 +710,117 @@ async function finishPageSetup(page) {
   throw new Error("Chua xac nhan duoc man hinh tao Page thanh cong.");
 }
 
+async function readFacebookIdentity(page) {
+  const cookies = await page.cookies(PAGE_ACCESS_URL);
+  return {
+    pageId: cookies.find((cookie) => cookie.name === "i_user")?.value || "",
+    accountId: cookies.find((cookie) => cookie.name === "c_user")?.value || ""
+  };
+}
+
+function findTaskAccessControl(action, recipient) {
+  if (location.origin !== "https://www.facebook.com" || location.pathname.replace(/\/$/, "") !== "/settings"
+    || new URLSearchParams(location.search).get("tab") !== "profile_access") return null;
+  const normalize = (text) => String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const visible = (element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
+  const all = (root, selector) => Array.from(root.querySelectorAll(selector)).filter(visible);
+  const controls = "button,[role='button'],a,[role='option']";
+  const enabled = (node) => !node.matches(":disabled,[aria-disabled='true']");
+  const named = (nodes, name) => nodes.filter((node) => enabled(node) && normalize(node.innerText || node.getAttribute("aria-label")) === normalize(name));
+  const unique = (nodes) => nodes.length === 1 ? nodes[0] : null;
+  const dialog = unique(all(document, "[role='dialog'],dialog[open]"));
+  const dialogText = normalize(dialog?.innerText);
+  const recipientName = recipient.name;
+  if (action === "add") {
+    if (dialog) return null;
+    const heading = unique(all(document, "h1,h2,h3,h4,[role='heading'],span")
+      .filter((node) => normalize(node.innerText) === "people with task access"
+        && !Array.from(node.children).some((child) => normalize(child.innerText) === "people with task access")));
+    for (let section = heading?.parentElement; section && section !== document.body; section = section.parentElement) {
+      if (/people with facebook access|community managers/i.test(section.innerText)) break;
+      const buttons = named(all(section, controls), "Add new");
+      if (buttons.length) return unique(buttons);
+    }
+    return null;
+  }
+  if (action === "sent") {
+    return !dialog && all(document, "[role='alert'],[role='status']").some((node) =>
+      /invitation (?:has been )?sent|successfully invited|access granted/i.test(node.innerText));
+  }
+  if (!dialog) return null;
+  const buttons = all(dialog, controls);
+  if (action === "next" && dialogText.includes("task access means")) return unique(named(buttons, "Next"));
+  if (action === "search" && dialogText.includes("who should have task access")) {
+    return unique(all(dialog, "input:not([type='hidden']):not([type='password'])"));
+  }
+  if (action === "recipient" && dialogText.includes("who should have task access")) {
+    const search = unique(all(dialog, "input:not([type='hidden']):not([type='password'])"));
+    if (search?.value.trim() !== recipient.uid) return null;
+    const match = unique(named(buttons, recipientName));
+    const href = match?.closest("a[href]")?.href;
+    const matchId = href && new URL(href).searchParams.get("id");
+    return !matchId || matchId === recipient.uid ? match : null;
+  }
+  if (action === "permissions" && dialogText.includes(`with task access, ${normalize(recipientName)} can manage`)) {
+    const switches = all(dialog, "[role='switch'],input[type='checkbox']");
+    const labels = ["content", "messages and calls", "community activity", "ads", "insights"];
+    if (switches.length !== labels.length || !switches.every(enabled)
+      || !labels.every((label) => all(dialog, "span,div,label").some((node) => normalize(node.innerText) === label))) return null;
+    const unchecked = switches.find((node) => !node.checked && node.getAttribute("aria-checked") !== "true");
+    return unchecked || unique(named(buttons, "Give Access"));
+  }
+  if (dialogText.includes("password") && dialogText.includes("task access")) {
+    if (action === "password") return unique(all(dialog, "input[type='password']").filter(enabled));
+    if (action === "confirm") return unique(named(buttons, "Confirm"));
+  }
+  return null;
+}
+
+async function sendTaskAccessInvite(page, row, recipient, previousIdentity, shouldStop) {
+  const password = getPasswordValue(row);
+  if (!password) return "Sheet thiếu mật khẩu của tài khoản tạo Page.";
+  let stage = "xác minh Page vừa tạo";
+  try {
+    const { pageId, accountId } = await readFacebookIdentity(page);
+    if (!previousIdentity || !/^\d+$/.test(pageId) || !accountId || accountId !== previousIdentity.accountId
+      || pageId === previousIdentity.pageId || pageId === accountId || (/^\d+$/.test(row.uid) && accountId !== row.uid)) {
+      throw new Error();
+    }
+    await page.goto(withFacebookLocale(PAGE_ACCESS_URL), { waitUntil: "domcontentloaded", timeout: 45000 });
+
+    const useControl = async (action, use) => {
+      stage = action;
+      const handle = await page.waitForFunction(findTaskAccessControl, { timeout: 10000 }, action, recipient);
+      try {
+        const current = await readFacebookIdentity(page);
+        if (shouldStop() || current.pageId !== pageId || current.accountId !== accountId) throw new Error();
+        if (use) await use(handle.asElement());
+      } finally {
+        await handle.dispose().catch(() => {});
+      }
+    };
+    const click = (action) => useControl(action, (element) => element.click());
+    await click("add");
+    await click("next");
+    await useControl("search", (element) => element.type(recipient.uid));
+    await click("recipient");
+    for (let attempt = 0; attempt <= 5; attempt += 1) {
+      let gaveAccess = false;
+      await useControl("permissions", async (element) => {
+        gaveAccess = await element.evaluate((node) => node.innerText?.trim().toLowerCase() === "give access");
+        await element.click();
+      });
+      if (gaveAccess) break;
+    }
+    await useControl("password", (element) => element.type(password));
+    await click("confirm");
+    await useControl("sent");
+    return "";
+  } catch {
+    return `Chưa xác minh được lời mời quyền tác vụ (bước ${stage}). Kiểm tra trong Page access.`;
+  }
+}
+
 async function runCreatePageFlow(manager, page, row, pageName, category) {
   await gotoWithRetry(manager, page, "https://www.facebook.com/", row, 2);
   await sleep(1500);
@@ -782,12 +892,13 @@ export function createTaoPage({
     if (job) job.liveStatus = name;
     log(profileId, name, `bat dau: ${name}`);
     const startedAt = Date.now();
+    let timer;
     try {
       const work = Promise.resolve().then(action);
       const result = timeoutMs > 0
         ? await Promise.race([
             work,
-            new Promise((_, reject) => setTimeout(() => reject(new Error(`Timeout o buoc "${name}" sau ${timeoutMs}ms.`)), timeoutMs))
+            new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Timeout o buoc "${name}" sau ${timeoutMs}ms.`)), timeoutMs); })
           ])
         : await work;
       if (runtime.stopRequested) throw buildStoppedError();
@@ -798,6 +909,8 @@ export function createTaoPage({
       error.step = error.step || name;
       log(profileId, name, `loi o buoc "${name}": ${error.message || error}`, "error");
       throw error;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -849,8 +962,17 @@ export function createTaoPage({
 
       browser = await step(profileId, job, "mo profile HideMyAcc", async () => manager.connectBrowser(profileId), { timeoutMs: 120000 });
       page = await step(profileId, job, "mo tab Facebook", async () => {
-        const pages = await browser.pages().catch(() => []);
-        const target = pages.find((item) => !item.isClosed?.()) || await browser.newPage();
+        const target = await browser.newPage();
+        const pages = await target.browserContext().pages();
+        for (const oldPage of pages) {
+          if (oldPage !== target && !oldPage.isClosed()) await oldPage.close();
+        }
+        await target.bringToFront();
+        target.on("framenavigated", (frame) => {
+          if (frame !== target.mainFrame()) return;
+          const match = frame.url().match(/^https:\/\/(?:[\w-]+\.)*facebook\.com\/(login|checkpoint|two_step_verification|logout)(?:[/?#.]|$)/i);
+          if (match) log(profileId, "phien Facebook", `Facebook chuyen den /${match[1]} luc ${job?.liveStatus || "mo tab"}`, "warn");
+        });
         if (typeof manager.maximizeBrowserWindow === "function") await manager.maximizeBrowserWindow(browser, target).catch(() => {});
         const viewport = await applyStableViewport(target, workerSlot, workerTotal);
         log(profileId, "viewport", `worker ${workerSlot + 1}/${workerTotal} bounds=${viewport?.bounds?.width || ""}x${viewport?.bounds?.height || ""} viewport=${viewport?.width || ""}x${viewport?.height || ""}, zoom=1, actual=${JSON.stringify(viewport?.actual || {})}`);
@@ -864,21 +986,20 @@ export function createTaoPage({
         });
       }, { timeoutMs: 300000 });
 
+      await step(profileId, job, "xac nhan nick chinh truoc tao Page", async () => {
+        const identity = await dangNhap.ensureMainFacebookIdentity(manager, page, row, profileId, (status) => {
+          if (job) job.liveStatus = status;
+          log(profileId, "xac nhan nick chinh", status);
+        });
+        if (!identity.ok) {
+          throw new Error(identity.reason || "Chua xac nhan duoc nick chinh, dung truoc khi tao Page.");
+        }
+      }, { timeoutMs: 120000 });
+
+      const previousIdentity = config.pageAccessRecipient ? await readFacebookIdentity(page).catch(() => null) : null;
       const result = await step(profileId, job, "tao Page", async () =>
         runCreatePageFlow(manager, page, row, pageName, category)
       , { timeoutMs: 360000 });
-
-      await step(profileId, job, "chuyen ve nick chinh sau tao Page", async () => {
-        if (typeof dangNhap.ensureMainFacebookIdentity === "function") {
-          const identity = await dangNhap.ensureMainFacebookIdentity(manager, page, row, profileId, (status) => {
-            if (job) job.liveStatus = status;
-            log(profileId, "chuyen ve nick chinh sau tao Page", status);
-          });
-          if (!identity.ok && !identity.skipped) {
-            throw new Error(`Da tao Page nhung khong chuyen ve duoc nick chinh: ${identity.beforeUrl || identity.reason || ""}`);
-          }
-        }
-      }, { timeoutMs: 120000 });
 
       const nextPageCount = pageCountValue(sheetRow) + 1;
       const finalUpdate = {
@@ -888,9 +1009,50 @@ export function createTaoPage({
         soLuongPage: String(nextPageCount)
       };
       await writeSheet(sheetSession, profileId, finalUpdate);
+      let accessStatus = "";
+      if (config.pageAccessRecipient && !runtime.stopRequested) {
+        if (job) job.liveStatus = "Đang gửi lời mời quyền tác vụ.";
+        const warning = await sendTaskAccessInvite(page, row, config.pageAccessRecipient, previousIdentity, () => runtime.stopRequested);
+        accessStatus = warning || "Đã gửi lời mời quyền tác vụ.";
+        log(profileId, "Page access", accessStatus, warning ? "warn" : "success");
+        finalUpdate.chiTiet += ` | ${accessStatus}`;
+        await writeSheet(sheetSession, profileId, { chiTiet: finalUpdate.chiTiet }).catch(() => {
+          log(profileId, "Page access", "Chưa ghi được trạng thái lời mời vào Sheet. Xem kết quả trong nhật ký.", "warn");
+        });
+      }
+      if (config.pageManualAccess && !runtime.stopRequested) {
+        const message = "Đã tạo Page. Chờ cấp quyền thủ công, đóng tab Page access để tiếp tục.";
+        if (job) job.liveStatus = message;
+        log(profileId, "Page access", message);
+        try {
+          const access = await page.browserContext().newPage();
+          await access.bringToFront();
+          await access.goto(PAGE_ACCESS_URL, {
+            waitUntil: "domcontentloaded", timeout: 45000
+          }).catch(() => log(profileId, "Page access", "Kiểm tra lại tab quyền truy cập và tải lại nếu cần.", "warn"));
+          while (!runtime.stopRequested && !access.isClosed() && browser.isConnected()) {
+            await sleep(500);
+          }
+        } catch {
+          log(profileId, "Page access", "Đã tạo Page, cần kiểm tra quyền thủ công.", "warn");
+        }
+      }
+
+      if (!runtime.stopRequested && !page.isClosed() && browser.isConnected()) await step(profileId, job, "chuyen ve nick chinh sau tao Page", async () => {
+        if (typeof dangNhap.ensureMainFacebookIdentity === "function") {
+          const identity = await dangNhap.ensureMainFacebookIdentity(manager, page, row, profileId, (status) => {
+            if (job) job.liveStatus = status;
+            log(profileId, "chuyen ve nick chinh sau tao Page", status);
+          });
+          if (!identity.ok && !identity.skipped) {
+            throw new Error(`Da tao Page nhung khong chuyen ve duoc nick chinh: ${identity.beforeUrl || identity.reason || ""}`);
+          }
+        }
+      }, { timeoutMs: 120000 }).catch(() => log(profileId, "nick chinh", "Da tao Page, can kiem tra lai nick chinh.", "warn"));
+
       if (job) {
         job.status = "success";
-        job.liveStatus = "tao page thanh cong";
+        job.liveStatus = accessStatus ? `Đã tạo Page. ${accessStatus}` : "tao page thanh cong";
         job.result = finalUpdate;
       }
       log(profileId, "ket thuc", `tao page thanh cong: ${result.pageName}`, "success");
