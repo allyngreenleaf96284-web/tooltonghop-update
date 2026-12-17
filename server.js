@@ -3873,7 +3873,6 @@ async function handleApi(req, res) {
       const config = forceSingleThreadForProxyPanel(await resolveAccountSheetConfig(await readConfig()));
       if (body.concurrency !== undefined) config.pageConcurrency = clampConcurrency(body.concurrency, config.pageConcurrency || DEFAULT_CONFIG.pageConcurrency, 4);
       if (stateProxyUsesProxyPanel(config)) config.pageConcurrency = 1;
-      config.pageManualAccess = !accessUid && body.manualAccess === true;
       config.pageAccessRecipient = accessUid ? { uid: accessUid } : null;
       const data = await startAutoRetryBatch({
         runtime: toolRuntime,

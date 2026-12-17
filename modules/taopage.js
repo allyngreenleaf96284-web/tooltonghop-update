@@ -659,17 +659,20 @@ function findTaskAccessControl(action, recipient) {
   const recipientName = recipient.name;
   if (action === "add") {
     if (dialog) return null;
-    const headings = all(document, "h1,h2,h3,h4,[role='heading'],span,div")
-      .filter((node) => normalize(node.innerText) === "people with task access");
-    const heading = unique(headings.filter((node) => !headings.some((other) => other !== node && node.contains(other))));
-    if (!heading) return null;
-    const bounds = heading.getBoundingClientRect();
-    const center = (bounds.top + bounds.bottom) / 2;
-    const matches = named(all(document, controls), "Add new").filter((node) => {
-      const button = node.getBoundingClientRect();
-      return button.left >= bounds.left && Math.abs((button.top + button.bottom) / 2 - center) <= 20;
-    });
-    return unique(matches.filter((node) => !matches.some((other) => other !== node && node.contains(other))));
+    const headings = all(document, "h1,h2,h3,h4,[role='heading'],span,div");
+    const findAddButton = (title) => {
+      const matchingHeadings = headings.filter((node) => normalize(node.innerText) === title);
+      const heading = unique(matchingHeadings.filter((node) => !matchingHeadings.some((other) => other !== node && node.contains(other))));
+      if (!heading) return null;
+      const bounds = heading.getBoundingClientRect();
+      const center = (bounds.top + bounds.bottom) / 2;
+      const matches = named(all(document, controls), "Add new").filter((node) => {
+        const button = node.getBoundingClientRect();
+        return button.left >= bounds.left && Math.abs((button.top + button.bottom) / 2 - center) <= 20;
+      });
+      return unique(matches.filter((node) => !matches.some((other) => other !== node && node.contains(other))));
+    };
+    return findAddButton("people with task access") || findAddButton("people with facebook access");
   }
   if (action === "sent") {
     return !dialog && all(document, "[role='alert'],[role='status']").some((node) =>
@@ -677,11 +680,12 @@ function findTaskAccessControl(action, recipient) {
   }
   if (!dialog) return null;
   const buttons = all(dialog, controls);
-  if (action === "next" && dialogText.includes("task access means")) return unique(named(buttons, "Next"));
-  if (action === "search" && dialogText.includes("who should have task access")) {
+  if (action === "next" && /(?:task|facebook) access means/.test(dialogText)) return unique(named(buttons, "Next"));
+  const searching = /who should have (?:task|facebook) access/.test(dialogText);
+  if (action === "search" && searching) {
     return unique(all(dialog, "input:not([type='hidden']):not([type='password'])"));
   }
-  if (action === "recipient" && dialogText.includes("who should have task access")) {
+  if (action === "recipient" && searching) {
     const search = unique(all(dialog, "input:not([type='hidden']):not([type='password'])"));
     if (search?.value.trim() !== recipient.uid) return null;
     const results = buttons.filter((node) => enabled(node) && normalize(node.innerText)
@@ -691,22 +695,22 @@ function findTaskAccessControl(action, recipient) {
     const matchId = href && new URL(href).searchParams.get("id");
     return !matchId || matchId === recipient.uid ? match : null;
   }
-  if (action === "permissions" && dialogText.includes(`with task access, ${normalize(recipientName)} can manage`)) {
-    const switches = all(dialog, "[role='switch'],input[type='checkbox']");
-    const labels = ["content", "messages and calls", "community activity", "ads", "insights"];
-    if (switches.length !== labels.length || !switches.every(enabled)
-      || !labels.every((label) => all(dialog, "span,div,label").some((node) => normalize(node.innerText) === label))) return null;
+  if (action === "permissions" && ["task", "facebook"].some((kind) =>
+    dialogText.includes(`with ${kind} access, ${normalize(recipientName)} can manage`))) {
+    const toggles = all(dialog, "[role='switch'],[role='checkbox'],input[type='checkbox']");
+    const switches = toggles.filter((node) => !toggles.some((other) => other !== node && node.contains(other)));
+    if (!switches.length || !switches.every(enabled)) return null;
     const unchecked = switches.find((node) => !node.checked && node.getAttribute("aria-checked") !== "true");
     return unchecked || unique(named(buttons, "Give Access"));
   }
-  if (dialogText.includes("password") && dialogText.includes("task access")) {
+  if (dialogText.includes("password") && /task access|facebook access|full control|give access/.test(dialogText)) {
     if (action === "password") return unique(all(dialog, "input[type='password']").filter(enabled));
     if (action === "confirm") return unique(named(buttons, "Confirm"));
   }
   return null;
 }
 
-async function sendTaskAccessInvite(page, row, recipient, previousIdentity, shouldStop) {
+async function sendPageAccessInvite(page, row, recipient, previousIdentity, shouldStop) {
   const password = getPasswordValue(row);
   if (!password) return "Sheet thiếu mật khẩu của tài khoản tạo Page.";
   let stage = "xác minh Page vừa tạo";
@@ -739,14 +743,20 @@ async function sendTaskAccessInvite(page, row, recipient, previousIdentity, shou
       await element.click();
     });
     recipient = { ...recipient, name: recipientName };
-    for (let attempt = 0; attempt <= 5; attempt += 1) {
-      let gaveAccess = false;
+    const permissionDeadline = Date.now() + PAGE_STEP_TIMEOUT_MS;
+    let gaveAccess = false;
+    while (!gaveAccess && Date.now() < permissionDeadline) {
       await useControl("permissions", async (element) => {
-        gaveAccess = await element.evaluate((node) => node.innerText?.trim().toLowerCase() === "give access");
+        gaveAccess = await element.evaluate((node) => !node.matches("[role='switch'],[role='checkbox'],input[type='checkbox']"));
         await element.click();
+        if (!gaveAccess) {
+          const checked = await page.waitForFunction((node) => !node.isConnected || node.checked || node.getAttribute("aria-checked") === "true",
+            { timeout: Math.max(1, permissionDeadline - Date.now()) }, element);
+          await checked.dispose();
+        }
       });
-      if (gaveAccess) break;
     }
+    if (!gaveAccess) throw new Error();
     await useControl("password", async (element) => {
       await element.click({ clickCount: 3 });
       await element.press("Backspace");
@@ -756,7 +766,7 @@ async function sendTaskAccessInvite(page, row, recipient, previousIdentity, shou
     await useControl("sent");
     return "";
   } catch {
-    return `Chưa xác minh được lời mời quyền tác vụ (bước ${stage}). Kiểm tra trong Page access.`;
+    return `Chưa xác minh được lời mời quyền truy cập Page (bước ${stage}). Kiểm tra trong Page access.`;
   }
 }
 
@@ -934,33 +944,15 @@ export function createTaoPage({
       await writeSheet(sheetSession, profileId, finalUpdate);
       let accessStatus = "";
       if (config.pageAccessRecipient && !runtime.stopRequested) {
-        if (job) job.liveStatus = "Đang gửi lời mời quyền tác vụ.";
-        const warning = await sendTaskAccessInvite(page, row, config.pageAccessRecipient, previousIdentity, () => runtime.stopRequested);
-        accessStatus = warning || "Đã gửi lời mời quyền tác vụ.";
+        if (job) job.liveStatus = "Đang gửi lời mời quyền truy cập Page.";
+        const warning = await sendPageAccessInvite(page, row, config.pageAccessRecipient, previousIdentity, () => runtime.stopRequested);
+        accessStatus = warning || "Đã gửi lời mời quyền truy cập Page.";
         log(profileId, "Page access", accessStatus, warning ? "warn" : "success");
         finalUpdate.chiTiet += ` | ${accessStatus}`;
         await writeSheet(sheetSession, profileId, { chiTiet: finalUpdate.chiTiet }).catch(() => {
           log(profileId, "Page access", "Chưa ghi được trạng thái lời mời vào Sheet. Xem kết quả trong nhật ký.", "warn");
         });
       }
-      if (config.pageManualAccess && !runtime.stopRequested) {
-        const message = "Đã tạo Page. Chờ cấp quyền thủ công, đóng tab Page access để tiếp tục.";
-        if (job) job.liveStatus = message;
-        log(profileId, "Page access", message);
-        try {
-          const access = await page.browserContext().newPage();
-          await access.bringToFront();
-          await access.goto(PAGE_ACCESS_URL, {
-            waitUntil: "domcontentloaded", timeout: PAGE_STEP_TIMEOUT_MS
-          }).catch(() => log(profileId, "Page access", "Kiểm tra lại tab quyền truy cập và tải lại nếu cần.", "warn"));
-          while (!runtime.stopRequested && !access.isClosed() && browser.isConnected()) {
-            await sleep(500);
-          }
-        } catch {
-          log(profileId, "Page access", "Đã tạo Page, cần kiểm tra quyền thủ công.", "warn");
-        }
-      }
-
       if (!runtime.stopRequested && !page.isClosed() && browser.isConnected()) await step(profileId, job, "chuyen ve nick chinh sau tao Page", async () => {
         if (typeof dangNhap.ensureMainFacebookIdentity === "function") {
           const identity = await dangNhap.ensureMainFacebookIdentity(manager, page, row, profileId, (status) => {

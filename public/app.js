@@ -2741,7 +2741,6 @@ async function startCreatePage(profileIds) {
   }
   try {
     const accessUid = $("pageAccessUid").value.trim();
-    const manualAccess = !accessUid && $("pageManualAccess")?.checked === true;
     if (accessUid && !/^\d{5,25}$/.test(accessUid)) {
       throw new Error("Nhập UID Facebook hợp lệ để tự động cấp quyền tác vụ.");
     }
@@ -2751,7 +2750,7 @@ async function startCreatePage(profileIds) {
     const concurrency = Math.max(1, Math.min(4, Number($("pageConcurrency")?.value || 4)));
     const { data } = await api("/api/tools/tao-page", {
       method: "POST",
-      body: JSON.stringify({ profileIds, concurrency, accessUid, manualAccess })
+      body: JSON.stringify({ profileIds, concurrency, accessUid })
     });
     primeToolProgress(profileIds, "bắt đầu: tạo page", "pages");
     $("pageStatusText").textContent = `Đã bắt đầu tạo page ${data.started} profile với ${data.concurrency || 1} luồng.`;
