@@ -1,9 +1,9 @@
 {
   "name": "Tool Tong Hop Full",
   "channel": "full",
-  "version": "2026.12.17.7",
-  "rawBase": "https://raw.githubusercontent.com/allyngreenleaf96284-web/tooltonghop-update/ff050129558dcc76089baeee3e87395685baddb1",
-  "createdAt": "2026-12-17T13:08:25.487Z",
+  "version": "2026.12.17.8",
+  "rawBase": "https://raw.githubusercontent.com/allyngreenleaf96284-web/tooltonghop-update/bb66adc6707054392639561217da6ea18fd9a67f",
+  "createdAt": "2026-12-17T13:27:44.168Z",
   "files": [
     {
       "path": "build-portable.ps1",
@@ -52,8 +52,8 @@
     },
     {
       "path": "modules/dangnhap.js",
-      "sha256": "4cc3fa1a6fe8e9253bb8679004608b9d1a713f484afbde1f956e6734d984334e",
-      "size": 129815
+      "sha256": "086bb10ce97157641f254cff8f3845a6ec9636311c6fb5ee6dd125b0afdf3cc2",
+      "size": 130408
     },
     {
       "path": "modules/dienmatkhau.js",
@@ -117,8 +117,8 @@
     },
     {
       "path": "modules/taopage.js",
-      "sha256": "10679c06e4b45c8ad6a26f5d94e78ecc043e81ca973b2f4e3860ad99c258503c",
-      "size": 51055
+      "sha256": "d7eb64b2f07ce6c0ce9d7de6c885b355988e1cde8f224b6ee50ef4d14b15a26f",
+      "size": 52078
     },
     {
       "path": "modules/tuongtac.js",
