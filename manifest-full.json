@@ -1,9 +1,9 @@
 {
   "name": "Tool Tong Hop Full",
   "channel": "full",
-  "version": "2026.12.17.1",
-  "rawBase": "https://raw.githubusercontent.com/allyngreenleaf96284-web/tooltonghop-update/24eaa6a744f6e88524ee102cee55ddadac25190a",
-  "createdAt": "2026-09-17T00:00:00.000Z",
+  "version": "2026.12.17.2",
+  "rawBase": "https://raw.githubusercontent.com/allyngreenleaf96284-web/tooltonghop-update/75cddc883fa3c39263bdc8e11bbec214d272d334",
+  "createdAt": "2026-12-17T11:13:58.671Z",
   "files": [
     {
       "path": "build-portable.ps1",
@@ -52,8 +52,8 @@
     },
     {
       "path": "modules/dangnhap.js",
-      "sha256": "0220e6a34f78fd28944628894f4b180682bae0574fa4c9b1be32e14a23ef9662",
-      "size": 128768
+      "sha256": "bd9d0bf78656ef458943d2e6f8c6d6293ce360c76c3194fbb7bba7d6239989f4",
+      "size": 128775
     },
     {
       "path": "modules/dienmatkhau.js",
@@ -117,8 +117,8 @@
     },
     {
       "path": "modules/taopage.js",
-      "sha256": "3e62e38bd754487a977ea0f4b84e04636f387af45a56c7608b3785650515df31",
-      "size": 44193
+      "sha256": "da95078ac0dbb7b1ce5b55df946aa66a9030d383cb309b3f697bb3b8e1208fe2",
+      "size": 53340
     },
     {
       "path": "modules/tuongtac.js",
@@ -132,13 +132,13 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "626d557500eb2b028423eb7616dc39e60bb7c9da0dadfb0fb3e9d007d91f9408",
-      "size": 219919
+      "sha256": "a5c6397f39f825f72dd92a234bc98e6c342e9fc2514aefdf629a4b674cd85c1e",
+      "size": 221322
     },
     {
       "path": "public/index.html",
-      "sha256": "d913ff14832813111ace5d40aca58e45cb9ccba508feb45c4d9d4756e0e23f5c",
-      "size": 115958
+      "sha256": "6c941371bce7847ce7471b2c949a6cc1ded022a2aa0493edd67e138dd151aa64",
+      "size": 117042
     },
     {
       "path": "public/styles.css",
@@ -157,8 +157,8 @@
     },
     {
       "path": "server.js",
-      "sha256": "3899ebd67a3cb8785a6fcee84221c68b70450c09e1c186d69bf74b66ce8f60ce",
-      "size": 190270
+      "sha256": "5584fe65f16503ecd647647e5a7203e0b0cd721f967dd46a76792a6eadb90637",
+      "size": 190814
     },
     {
       "path": "modules/login_pause.js",
