@@ -835,8 +835,14 @@ export function createDangNhap({ addRuntimeLog }) {
   async function ensureMainFacebookIdentity(manager, page, row, profileId, updateLiveStatus = () => {}, { preferSecondProfile = false } = {}) {
     const uid = mainProfileUid(row, profileId);
     if (!uid) return { ok: false, skipped: true, reason: "khong co uid nick chinh" };
+    const sessionIdentity = async () => {
+      const cookies = await page.cookies("https://www.facebook.com/").catch(() => []);
+      const account = cookies.find((cookie) => cookie.name === "c_user")?.value;
+      const acting = cookies.find((cookie) => cookie.name === "i_user")?.value;
+      return account === uid ? { isMainProfile: !acting || acting === uid, url: page.url() } : null;
+    };
     updateLiveStatus("dang kiem tra dang o nick chinh hay Page");
-    const before = await readProfilePhpContext(manager, page, row);
+    const before = (preferSecondProfile && await sessionIdentity()) || await readProfilePhpContext(manager, page, row);
     if (before.isMainProfile) {
       logLogin(profileId, "login: chuyen ve nick chinh", `dang o nick chinh: ${before.url}`, "success");
       return { ok: true, switched: false, alreadyMain: true, url: before.url };
@@ -844,7 +850,7 @@ export function createDangNhap({ addRuntimeLog }) {
 
     updateLiveStatus("dang o Page, dang chuyen ve nick chinh");
     let mainName = mainProfileNameFromRow(row);
-    if (!mainName) mainName = await readMainProfileName(manager, page, row, profileId);
+    if (!mainName && !preferSecondProfile) mainName = await readMainProfileName(manager, page, row, profileId);
     const menuOpened = await openAccountMenu(page);
     if (!menuOpened) {
       logLogin(profileId, "login: chuyen ve nick chinh", `dang o Page (${before.url}) nhung khong mo duoc menu tai khoan de chuyen ve nick chinh`, "warn");
@@ -853,7 +859,9 @@ export function createDangNhap({ addRuntimeLog }) {
     const excludeSlug = String(before.pathname || "").split("/").filter(Boolean)[0] || "";
     const switched = await clickIdentityFromAccountMenu(page, { uid, name: mainName, excludeSlug, preferSecondProfile });
     if (switched) {
-      const after = await readProfilePhpContext(manager, page, row).catch((error) => ({ isMainProfile: false, url: "", reason: error?.message || "khong verify duoc" }));
+      const current = preferSecondProfile ? await sessionIdentity() : null;
+      const after = current?.isMainProfile ? current
+        : await readProfilePhpContext(manager, page, row).catch((error) => ({ isMainProfile: false, url: "", reason: error?.message || "khong verify duoc" }));
       if (after.isMainProfile) {
         logLogin(profileId, "login: chuyen ve nick chinh", `da chuyen ve nick chinh${mainName ? `: ${mainName}` : ""}`, "success", `${before.url} -> ${after.url}`);
         return { ok: true, switched: true, mainName, beforeUrl: before.url, afterUrl: after.url };

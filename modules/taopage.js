@@ -640,19 +640,28 @@ function findTaskAccessControl(action, recipient) {
   if (location.origin !== "https://www.facebook.com" || location.pathname.replace(/\/$/, "") !== "/settings"
     || new URLSearchParams(location.search).get("tab") !== "profile_access") return null;
   const normalize = (text) => String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
-  const visible = (element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
+  const visible = (element) => {
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && !element.closest("[aria-hidden='true'],[inert]")
+      && getComputedStyle(element).visibility === "visible";
+  };
   const all = (root, selector) => Array.from(root.querySelectorAll(selector)).filter(visible);
   const controls = "button,[role='button'],a,[role='option']";
   const enabled = (node) => !node.matches(":disabled,[aria-disabled='true']");
   const named = (nodes, name) => nodes.filter((node) => enabled(node) && normalize(node.innerText || node.getAttribute("aria-label")) === normalize(name));
   const unique = (nodes) => nodes.length === 1 ? nodes[0] : null;
-  const dialog = unique(all(document, "[role='dialog'],dialog[open]"));
+  const dialogs = all(document, "[role='dialog'],dialog[open]");
+  const passwordDialogs = dialogs.filter((node) => all(node, "input[type='password']").length);
+  const dialog = unique(passwordDialogs.length ? passwordDialogs : dialogs);
   const dialogText = normalize(dialog?.innerText);
   const recipientName = recipient.name;
   if (action === "add") {
     if (dialog) return null;
     const headings = all(document, "h1,h2,h3,h4,[role='heading'],span,div");
     const findAddButton = (title) => {
+      const labeled = unique(all(document, controls).filter((node) => enabled(node)
+        && normalize(node.getAttribute("aria-label")) === title.replace("people with", "add new person with")));
+      if (labeled) return labeled;
       const matchingHeadings = headings.filter((node) => normalize(node.innerText) === title);
       const heading = unique(matchingHeadings.filter((node) => !matchingHeadings.some((other) => other !== node && node.contains(other))));
       if (!heading) return null;
@@ -667,12 +676,17 @@ function findTaskAccessControl(action, recipient) {
     return findAddButton("people with task access") || findAddButton("people with facebook access");
   }
   if (action === "sent" || action === "pending") {
-    const pending = all(document, "span,div").some((node) => {
+    const pendingPattern = /invite expires in|invitation pending|pending invitation/i;
+    const pending = all(document, controls).some((node) => {
+      const text = node.innerText || "";
+      return !node.closest("[role='dialog']") && normalize(text.split("\n")[0]) === normalize(recipientName)
+        && pendingPattern.test(text);
+    }) || all(document, "span,div").some((node) => {
       if (normalize(node.innerText) !== normalize(recipientName)) return false;
       for (let row = node.parentElement; row && row !== document.body; row = row.parentElement) {
         if (row.closest("[role='dialog']") || row.getBoundingClientRect().height > 125
           || /people with (?:facebook|task) access|community managers/i.test(row.innerText)) return false;
-        if (/invite expires in|invitation pending|pending invitation/i.test(row.innerText)) return true;
+        if (pendingPattern.test(row.innerText)) return true;
       }
       return false;
     });
@@ -706,9 +720,11 @@ function findTaskAccessControl(action, recipient) {
       && node.getAttribute("aria-pressed") !== "true");
     return unchecked.length ? unchecked.find(enabled) : unique(named(buttons, "Give Access"));
   }
-  if (dialogText.includes("password") && /task access|facebook access|full control|give access/.test(dialogText)) {
-    if (action === "password") return unique(all(dialog, "input[type='password']").filter(enabled));
-    if (action === "confirm") return unique(named(buttons, "Confirm"));
+  if (action === "password" || action === "confirm") {
+    const password = unique(all(dialog, "input[type='password']").filter(enabled));
+    const confirm = unique(buttons.filter((node) => normalize(node.innerText) === "confirm"
+      || normalize(node.getAttribute("aria-label")) === "confirm password to grant access"));
+    if (password && confirm) return action === "password" ? password : enabled(confirm) ? confirm : null;
   }
   return null;
 }
@@ -752,7 +768,8 @@ async function sendPageAccessInvite(page, row, recipient, previousIdentity, shou
       await useControl("permissions", async (element) => {
         gaveAccess = await element.evaluate((node) => !node.matches("[role='switch'],[role='checkbox'],input[type='checkbox']"));
         if (gaveAccess) stage = "Give Access";
-        await element.click();
+        if (gaveAccess) await element.evaluate((node) => node.click());
+        else await element.click();
         if (!gaveAccess) {
           const checked = await page.waitForFunction((node) => !node.isConnected || node.checked
             || node.getAttribute("aria-checked") === "true" || node.getAttribute("aria-pressed") === "true",
